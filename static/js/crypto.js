@@ -439,8 +439,12 @@ export function uidSigData(sender, recipient, msgUid, encryptedPayload) {
 
 // Grup anahtarı dağıtımı (group_key_dist) imzası — K2 (desktop/ws_client.py::group_key_sig_data ile aynı).
 // Alıcı ve grup dahil: sunucu çerçeveyi başka üyeye/gruba yönlendiremez.
-export function groupKeySigData(sender, recipient, groupId, encryptedPayload) {
-    return new TextEncoder().encode(`gkd:v1:${sender}:${recipient}:${groupId}:${encryptedPayload}`);
+// keyTs verilirse v2: anahtarın sürüm damgası da imzalanır (eski anahtar tekrar oynatılamaz).
+export function groupKeySigData(sender, recipient, groupId, encryptedPayload, keyTs = null) {
+    if (keyTs === null || keyTs === undefined) {
+        return new TextEncoder().encode(`gkd:v1:${sender}:${recipient}:${groupId}:${encryptedPayload}`);
+    }
+    return new TextEncoder().encode(`gkd:v2:${sender}:${recipient}:${groupId}:${keyTs}:${encryptedPayload}`);
 }
 
 export function fileSigData(sender, recipient, fileUuid, originalName, fileType, viewOnce) {

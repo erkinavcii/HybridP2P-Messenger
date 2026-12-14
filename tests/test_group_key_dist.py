@@ -69,6 +69,41 @@ def test_member_key_relayed_live_with_signature(trio):
     assert got["signature"] == "s-live"
 
 
+def test_key_ts_relayed_live_and_from_queue(trio):
+    """gkd:v2 damgası (key_ts) canlı ve çevrimdışı kuyruktan aynen taşınmalı."""
+    alice, bob, _, gid = trio
+    live, queued = _tag(), _tag()
+
+    async def go():
+        ws_a = await alice.connect()
+        ws_b = await bob.connect()
+        try:
+            f = _frame(bob.name, gid, live, "s")
+            f["key_ts"] = 1700000000123
+            await ws_a.send(json.dumps(f))
+            got_live = await recv_until(ws_b, "group_key_dist",
+                                        match=lambda d: d["encrypted_payload"] == live)
+        finally:
+            await ws_b.close()
+        try:
+            f = _frame(bob.name, gid, queued, "s")
+            f["key_ts"] = 1700000000456
+            await ws_a.send(json.dumps(f))
+            await asyncio.sleep(0.5)  # bob çevrimdışı: kuyruğa yazılsın
+        finally:
+            await ws_a.close()
+        ws_b = await bob.connect()
+        try:
+            got_q = await recv_until(ws_b, "group_key_dist",
+                                     match=lambda d: d["encrypted_payload"] == queued)
+        finally:
+            await ws_b.close()
+        return got_live, got_q
+    got_live, got_q = run(go())
+    assert got_live["key_ts"] == 1700000000123
+    assert got_q["key_ts"] == 1700000000456
+
+
 def test_old_client_without_signature_relayed_with_empty(trio):
     alice, bob, _, gid = trio
     tag = _tag()
@@ -196,6 +231,14 @@ DECISION_CASES = [
     ((True, False, False), GROUP_KEY_REJECT),    # imzasız DEĞİŞTİRME
     ((True, True, False), GROUP_KEY_REJECT),     # bozuk imzalı değiştirme
     ((True, True, True), GROUP_KEY_ACCEPT),      # geçerli imzalı değiştirme
+    # (… , key_ts, last_ts): saklı anahtarın damgası varsa (gkd:v2)
+    ((True, True, True, 200, 100), GROUP_KEY_ACCEPT),   # daha yeni anahtar
+    ((True, True, True, 100, 100), GROUP_KEY_REJECT),   # aynı damga: tekrar oynatma
+    ((True, True, True, 50, 100), GROUP_KEY_REJECT),    # eski anahtar: tekrar oynatma
+    ((True, True, True, None, 100), GROUP_KEY_REJECT),  # v1'e düşürme
+    ((True, False, False, 200, 100), GROUP_KEY_REJECT), # imzasız
+    ((True, True, True, 200, None), GROUP_KEY_ACCEPT),  # damgasız eski anahtardan v2'ye geçiş
+    ((False, False, False, 200, None), GROUP_KEY_ACCEPT),  # ilk anahtar, damgalı
 ]
 
 
@@ -206,17 +249,25 @@ def test_decide_group_key(args, expected):
 
 def test_sig_data_format():
     assert group_key_sig_data("a", "b", "group_1", "P") == b"gkd:v1:a:b:group_1:P"
+    assert group_key_sig_data("a", "b", "group_1", "P", 42) == b"gkd:v2:a:b:group_1:42:P"
+
+
+_AUTO = object()
 
 
 class _FakeStore:
     def __init__(self):
-        self.keys, self.events = {}, []
+        self.keys, self.ts, self.events = {}, {}, []
 
     def get_group_key(self, gid):
         return bytes.fromhex(self.keys[gid]) if gid in self.keys else None
 
-    def save_group_key(self, gid, key_hex):
+    def save_group_key(self, gid, key_hex, key_ts=_AUTO):
         self.keys[gid] = key_hex
+        self.ts[gid] = (self.ts.get(gid) or 0) + 1 if key_ts is _AUTO else key_ts
+
+    def get_group_key_ts(self, gid):
+        return self.ts.get(gid)
 
     def get_chat_info(self, gid):
         return {"chat_id": gid, "is_group": 1}
@@ -254,8 +305,9 @@ def keys(keypair_pool):
     return {"alice": keypair_pool[0], "bob": keypair_pool[1], "eve": keypair_pool[2]}
 
 
-def _signed(sender_priv, sender, recipient, gid, enc):
-    return base64.b64encode(sign_data(sender_priv, group_key_sig_data(sender, recipient, gid, enc))).decode()
+def _signed(sender_priv, sender, recipient, gid, enc, key_ts=None):
+    return base64.b64encode(sign_data(sender_priv, group_key_sig_data(sender, recipient, gid, enc,
+                                                                      key_ts))).decode()
 
 
 def _bob(keys):
@@ -341,6 +393,71 @@ def test_desktop_sender_signs_outgoing_frame(keys):
     assert bob.receive_group_key("alice", GID, f["encrypted_payload"], f["signature"]) == "accepted"
 
 
+def test_desktop_v2_newer_key_accepted_and_stamp_saved(keys):
+    app = _bob(keys)
+    app.state["store"].keys[GID], app.state["store"].ts[GID] = "11" * 32, 100
+    enc = encrypt_message("22" * 32, keys["bob"][1])
+    sig = _signed(keys["alice"][0], "alice", "bob", GID, enc, 200)
+    assert app.receive_group_key("alice", GID, enc, sig, 200) == "replaced"
+    assert app.state["store"].keys[GID] == "22" * 32 and app.state["store"].ts[GID] == 200
+
+
+def test_desktop_v2_replay_of_older_key_rejected(keys):
+    """Çıkarılan üyenin bildiği eski anahtarın (geçerli imzalı) tekrar oynatılması."""
+    app = _bob(keys)
+    app.state["store"].keys[GID], app.state["store"].ts[GID] = "22" * 32, 200
+    old = encrypt_message("11" * 32, keys["bob"][1])
+    sig = _signed(keys["alice"][0], "alice", "bob", GID, old, 100)
+    assert app.receive_group_key("alice", GID, old, sig, 100) == "rejected"
+    assert app.state["store"].keys[GID] == "22" * 32
+    assert app.state["store"].events and "tekrar oynatma" in app.state["store"].events[0][1]
+
+
+def test_desktop_v1_downgrade_rejected_after_v2(keys):
+    app = _bob(keys)
+    app.state["store"].keys[GID], app.state["store"].ts[GID] = "22" * 32, 200
+    enc = encrypt_message("33" * 32, keys["bob"][1])
+    sig = _signed(keys["alice"][0], "alice", "bob", GID, enc)  # v1 imza
+    assert app.receive_group_key("alice", GID, enc, sig) == "rejected"
+    assert app.state["store"].keys[GID] == "22" * 32
+
+
+def test_desktop_key_ts_cannot_be_swapped(keys):
+    """Damga imzalı: sunucu eski bir çerçevenin key_ts'ini büyütemez."""
+    app = _bob(keys)
+    app.state["store"].keys[GID], app.state["store"].ts[GID] = "22" * 32, 200
+    old = encrypt_message("11" * 32, keys["bob"][1])
+    sig = _signed(keys["alice"][0], "alice", "bob", GID, old, 100)
+    assert app.receive_group_key("alice", GID, old, sig, 999) == "rejected"
+    assert app.state["store"].keys[GID] == "22" * 32
+
+
+def test_desktop_sender_sends_v2_with_store_stamp(keys):
+    app = _FakeApp("alice", keys["alice"][0], {})
+    app.state["store"].save_group_key(GID, "44" * 32, 555)
+    sent = []
+    app.send_ws_message_with_fallback = sent.append
+    app.send_group_key_to("bob", GID, "44" * 32, keys["bob"][1])
+    f = sent[0]
+    assert f["key_ts"] == 555
+    bob = _bob(keys)
+    assert bob.receive_group_key("alice", GID, f["encrypted_payload"], f["signature"],
+                                 f["key_ts"]) == "accepted"
+    assert bob.state["store"].ts[GID] == 555
+
+
+def test_message_store_stamps_local_keys(isolated_keys_dir):
+    import message_store
+    store = message_store.MessageStore("stamper")
+    store.save_group_key(GID, "55" * 32)
+    t1 = store.get_group_key_ts(GID)
+    assert t1 and t1 > 1_600_000_000_000
+    store.save_group_key(GID, "66" * 32)
+    assert store.get_group_key_ts(GID) > t1          # her yerel anahtar daha yeni
+    store.save_group_key(GID, "77" * 32, None)       # eski istemciden gelen damgasız anahtar
+    assert store.get_group_key_ts(GID) is None
+
+
 # ─────────────────────────── 3. Web (crypto.js / ws.js / app.js) ───────────────────────────
 
 JS = ROOT / "static" / "js"
@@ -356,7 +473,8 @@ def _js_fn(path, name):
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node.js yok")
 def test_web_decision_and_sig_data_match_python():
     cases = [list(args) for args, _ in DECISION_CASES]
-    sig_cases = [["alice", "bob", "group_1", "QUJD"], ["a_1", "b", "group_x", ""]]
+    sig_cases = [["alice", "bob", "group_1", "QUJD"], ["a_1", "b", "group_x", ""],
+                 ["alice", "bob", "group_1", "QUJD", 1700000000123]]
     script = (_js_fn("ws.js", "decideGroupKey") + "\n" + _js_fn("crypto.js", "groupKeySigData") + "\n"
               "const cases = " + json.dumps(cases) + ";\n"
               "const sigCases = " + json.dumps(sig_cases) + ";\n"
@@ -385,7 +503,8 @@ def test_web_senders_sign_key_frames():
     ws = (JS / "ws.js").read_text(encoding="utf-8")
     send = ws[ws.index("export async function sendGroupKeyTo"):]
     send = send[:send.index("\n}\n")]
-    assert "groupKeySigData(state.username, recipient, groupId, enc)" in send
+    assert "groupKeySigData(state.username, recipient, groupId, enc, keyTs)" in send
+    assert "frame.key_ts = keyTs" in send
     assert "signature" in send
 
 
@@ -396,7 +515,8 @@ def test_web_receiver_uses_decision():
     assert "receiveGroupKey(" in handler and "dbSet" not in handler
     recv = ws[ws.index("async function receiveGroupKey"):]
     recv = recv[:recv.index("\n}\n")]
-    assert "groupKeySigData(sender, state.username, groupId, encPayload)" in recv
+    assert "groupKeySigData(sender, state.username, groupId, encPayload, keyTs)" in recv
+    assert "decideGroupKey(!!existing, !!signature, sigValid, keyTs, lastTs)" in recv
     # İmza kontrolü ve karar, anahtar kaydedilmeden önce
     assert recv.index("verifyFrom(") < recv.index("decideGroupKey(") < recv.index('dbSet("group_keys"')
     assert "rotated the group key." in recv

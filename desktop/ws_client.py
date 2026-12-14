@@ -63,11 +63,24 @@ GROUP_KEY_ACCEPT = "accept"
 GROUP_KEY_REJECT = "reject"
 
 
-def group_key_sig_data(sender: str, recipient: str, group_id: str, encrypted_payload: str) -> bytes:
-    """group_key_dist imzasının kapsadığı veri. "gkd:v1:" alan ayırıcısı, bu imzanın
+def group_key_sig_data(sender: str, recipient: str, group_id: str, encrypted_payload: str,
+                       key_ts: int | None = None) -> bytes:
+    """group_key_dist imzasının kapsadığı veri. "gkd:" alan ayırıcısı, bu imzanın
     başka bir mesaj türünün imzası yerine kullanılmasını engeller; alıcı ve grup
-    dahil olduğu için sunucu çerçeveyi başka üyeye/gruba yönlendiremez."""
-    return f"gkd:v1:{sender}:{recipient}:{group_id}:{encrypted_payload}".encode("utf-8")
+    dahil olduğu için sunucu çerçeveyi başka üyeye/gruba yönlendiremez.
+
+    key_ts verilirse v2: anahtarın sürüm damgası da imzalanır, böylece eski bir
+    anahtar dağıtımı (örn. çıkarılan üyenin bildiği anahtar) tekrar oynatılamaz."""
+    if key_ts is None:
+        return f"gkd:v1:{sender}:{recipient}:{group_id}:{encrypted_payload}".encode("utf-8")
+    return f"gkd:v2:{sender}:{recipient}:{group_id}:{key_ts}:{encrypted_payload}".encode("utf-8")
+
+
+def parse_key_ts(value) -> int | None:
+    """Çerçevedeki key_ts: pozitif tam sayı değilse None (v1 sayılır)."""
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        return None
+    return value
 
 
 def file_sig_data(sender: str, recipient: str, file_uuid: str, original_name: str,
@@ -77,10 +90,14 @@ def file_sig_data(sender: str, recipient: str, file_uuid: str, original_name: st
     return f"file:v1:{sender}:{recipient}:{file_uuid}:{original_name}:{file_type}:{vo}".encode("utf-8")
 
 
-def decide_group_key(has_existing_key: bool, has_sig: bool, sig_valid: bool) -> str:
+def decide_group_key(has_existing_key: bool, has_sig: bool, sig_valid: bool,
+                     key_ts: int | None = None, last_ts: int | None = None) -> str:
     """Gelen grup anahtarı kabul edilsin mi? → GROUP_KEY_ACCEPT | GROUP_KEY_REJECT
 
       • İmza var ama geçersiz → ret (taklit girişimi), eski anahtar korunur.
+      • Saklı anahtarın damgası varsa (v2 ile gelmiş / yerelde üretilmiş): yalnızca
+        geçerli imzalı ve damgası daha yeni (key_ts > last_ts) anahtar kabul edilir.
+        Böylece eski anahtarın tekrar oynatılması ve v1'e düşürme reddedilir.
       • Bu grup için henüz anahtar yok → kabul (imzasız da olur: eski istemci).
       • Anahtar zaten var (DEĞİŞTİRME) → yalnızca geçerli imzayla kabul.
 
@@ -90,6 +107,10 @@ def decide_group_key(has_existing_key: bool, has_sig: bool, sig_valid: bool) -> 
     """
     if has_sig and not sig_valid:
         return GROUP_KEY_REJECT
+    if last_ts is not None:
+        if key_ts is None or not (has_sig and sig_valid) or key_ts <= last_ts:
+            return GROUP_KEY_REJECT
+        return GROUP_KEY_ACCEPT
     if not has_existing_key:
         return GROUP_KEY_ACCEPT
     return GROUP_KEY_ACCEPT if (has_sig and sig_valid) else GROUP_KEY_REJECT
@@ -212,7 +233,8 @@ class WsClientMixin:
                                 self.receive_group_key(data.get("sender", "?"),
                                                        data.get("group_id", ""),
                                                        data.get("encrypted_payload", ""),
-                                                       data.get("signature", "") or "")
+                                                       data.get("signature", "") or "",
+                                                       data.get("key_ts"))
 
                             elif t == "group_message":
                                 sender = data.get("sender", "?")
@@ -557,23 +579,31 @@ class WsClientMixin:
 
     # ── Grup anahtarı dağıtımı (K2) ────────────────────────────────────
 
-    def sign_group_key_dist(self, recipient: str, group_id: str, encrypted_payload: str) -> str:
+    def sign_group_key_dist(self, recipient: str, group_id: str, encrypted_payload: str,
+                            key_ts: int | None = None) -> str:
         """Giden group_key_dist çerçevesinin imzası (base64 RSA-PSS)."""
         return self._sign(group_key_sig_data(self.state["username"], recipient, group_id,
-                                             encrypted_payload))
+                                             encrypted_payload, key_ts))
 
     def send_group_key_to(self, recipient: str, group_id: str, key_hex: str, pub_key):
-        """Grup anahtarını bir üyeye şifreli + imzalı gönderir (ağ işlemi — arka plan thread'i)."""
+        """Grup anahtarını bir üyeye şifreli + imzalı gönderir (ağ işlemi — arka plan thread'i).
+
+        Saklı anahtarın damgası varsa gkd:v2 olarak (key_ts imzalı) gönderilir."""
         from crypto_utils import encrypt_message
         enc = encrypt_message(key_hex, pub_key)
-        self.send_ws_message_with_fallback({
+        store = self.state.get("store")
+        key_ts = store.get_group_key_ts(group_id) if store else None
+        frame = {
             "type": "group_key_dist",
             "sender": self.state["username"],
             "recipient": recipient,
             "group_id": group_id,
             "encrypted_payload": enc,
-            "signature": self.sign_group_key_dist(recipient, group_id, enc),
-        })
+            "signature": self.sign_group_key_dist(recipient, group_id, enc, key_ts),
+        }
+        if key_ts is not None:
+            frame["key_ts"] = key_ts
+        self.send_ws_message_with_fallback(frame)
 
     def _group_key_event(self, group_id: str, text: str):
         """Grup sohbetine kalıcı sistem mesajı yazar; sohbet açıksa canlı da gösterir."""
@@ -591,7 +621,7 @@ class WsClientMixin:
             self.run_on_ui(_show)
 
     def receive_group_key(self, sender: str, group_id: str, encrypted_payload: str,
-                          signature_b64: str) -> str:
+                          signature_b64: str, key_ts=None) -> str:
         """Gelen grup anahtarını doğrular ve decide_group_key kuralına göre saklar.
 
         Dönüş: "accepted" | "replaced" | "unchanged" | "rejected" | "error"
@@ -600,10 +630,13 @@ class WsClientMixin:
         if not group_id or not store:
             return "error"
         existing = store.get_group_key(group_id)
+        key_ts = parse_key_ts(key_ts)
+        last_ts = store.get_group_key_ts(group_id) if existing else None
 
         sig_valid = False
         if signature_b64:
-            data = group_key_sig_data(sender, self.state["username"], group_id, encrypted_payload)
+            data = group_key_sig_data(sender, self.state["username"], group_id, encrypted_payload,
+                                      key_ts)
             sig_valid = self._verify_from(sender, data, signature_b64)
             if not sig_valid:
                 print(f"[GroupKey] '{sender}' grup anahtari imzasi GECERSIZ — reddedildi ({group_id}).")
@@ -627,14 +660,21 @@ class WsClientMixin:
         if existing and existing == key_bytes:
             return "unchanged"  # aynı anahtar yeniden geldi: değişen bir şey yok
 
-        if decide_group_key(bool(existing), bool(signature_b64), sig_valid) != GROUP_KEY_ACCEPT:
+        if decide_group_key(bool(existing), bool(signature_b64), sig_valid,
+                            key_ts, last_ts) != GROUP_KEY_ACCEPT:
+            if last_ts is not None and signature_b64:
+                print(f"[GroupKey] '{sender}' eski/damgasiz anahtar reddedildi ({group_id}).")
+                self._group_key_event(group_id, f"⚠️ UYARI: '{sender}' adina gelen grup anahtari "
+                                                f"mevcut anahtardan eski (tekrar oynatma olabilir) "
+                                                f"ve reddedildi. Eski anahtar korundu.")
+                return "rejected"
             print(f"[GroupKey] '{sender}' imzasiz anahtar degisikligi reddedildi ({group_id}).")
             self.log_status(f"UYARI: '{sender}' imzasiz bir grup anahtari degisikligi gonderdi; reddedildi!")
             self._group_key_event(group_id, f"⚠️ UYARI: '{sender}' imzasiz bir grup anahtari "
                                             f"degisikligi gonderdi ve reddedildi. Eski anahtar korundu.")
             return "rejected"
 
-        store.save_group_key(group_id, key_bytes.hex())
+        store.save_group_key(group_id, key_bytes.hex(), key_ts)
         if existing:
             self._group_key_event(group_id, f"🔑 '{sender}' grup anahtarını yeniledi.")
             self.run_on_ui(self.load_inbox_chats)

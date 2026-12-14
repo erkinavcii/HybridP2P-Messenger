@@ -18,6 +18,7 @@ import {
 import {
     dbSet,
     dbGet,
+    dbDel,
     persistChats,
     syncUserGroups,
     getContactPubKey,
@@ -237,21 +238,51 @@ async function receiveMessageChange(kind, sender, msgUid, encryptedPayload, sign
 // ── Grup anahtarı dağıtımı (group_key_dist) — K2 ──────────────────────
 // Karar kuralı desktop/ws_client.py::decide_group_key ile BİREBİR aynı (testler karşılaştırır):
 //   • İmza var ama geçersiz → ret (eski anahtar korunur).
+//   • Saklı anahtarın damgası varsa: yalnızca geçerli imzalı ve daha yeni damgalı
+//     (keyTs > lastTs) anahtar kabul (tekrar oynatma ve v1'e düşürme reddedilir).
 //   • Bu grup için henüz anahtar yok → kabul (imzasız da olur: eski istemci).
 //   • Anahtar zaten var (DEĞİŞTİRME) → yalnızca geçerli imzayla kabul.
 // Kurucu olma şartı yok: bugün her üye anahtarı yenileyebiliyor; üyeliği sunucu denetler.
-export function decideGroupKey(hasExistingKey, hasSig, sigValid) {
+export function decideGroupKey(hasExistingKey, hasSig, sigValid, keyTs = null, lastTs = null) {
     if (hasSig && !sigValid) return "reject";
+    if (lastTs !== null && lastTs !== undefined) {
+        if (keyTs === null || keyTs === undefined || !(hasSig && sigValid) || keyTs <= lastTs) return "reject";
+        return "accept";
+    }
     if (!hasExistingKey) return "accept";
     return (hasSig && sigValid) ? "accept" : "reject";
 }
 
-// Grup anahtarını bir üyeye şifreli + imzalı gönderir.
+// Grup anahtarının sürüm damgası (ms) aynı depoda "ts:<grup>" anahtarıyla tutulur.
+export async function getGroupKeyTs(groupId) {
+    const v = await dbGet("group_keys", "ts:" + groupId);
+    return Number.isInteger(v) ? v : null;
+}
+
+// Yerelde üretilen anahtarı damgasıyla saklar: max(şimdi, önceki damga + 1).
+export async function saveLocalGroupKey(groupId, groupKeyHex) {
+    const prev = (await getGroupKeyTs(groupId)) || 0;
+    await dbSet("group_keys", groupId, groupKeyHex);
+    await dbSet("group_keys", "ts:" + groupId, Math.max(Date.now(), prev + 1));
+}
+
+export async function deleteGroupKey(groupId) {
+    await dbDel("group_keys", groupId);
+    await dbDel("group_keys", "ts:" + groupId);
+}
+
+// Çerçevedeki key_ts: pozitif tam sayı değilse null (v1 sayılır).
+export function parseKeyTs(value) {
+    return (Number.isInteger(value) && value > 0) ? value : null;
+}
+
+// Grup anahtarını bir üyeye şifreli + imzalı gönderir (damga varsa gkd:v2).
 export async function sendGroupKeyTo(recipient, groupId, groupKeyHex, recipientPubPem) {
     const enc = await encryptMessageJS(groupKeyHex, recipientPubPem);
+    const keyTs = await getGroupKeyTs(groupId);
     const signature = await signJS(state.privateKeyPem,
-        groupKeySigData(state.username, recipient, groupId, enc));
-    await sendFrameWithFallback({
+        groupKeySigData(state.username, recipient, groupId, enc, keyTs));
+    const frame = {
         type: "group_key_dist",
         sender: state.username,
         recipient,
@@ -259,7 +290,9 @@ export async function sendGroupKeyTo(recipient, groupId, groupKeyHex, recipientP
         encrypted_payload: enc,
         signature,
         timestamp: new Date().toISOString()
-    });
+    };
+    if (keyTs !== null) frame.key_ts = keyTs;
+    await sendFrameWithFallback(frame);
 }
 
 // Grup sohbetine kalıcı sistem mesajı ekler (ui.js renderMessages `system` bayrağını tanır).
@@ -286,13 +319,15 @@ async function addGroupSystemMessage(groupId, text) {
 }
 
 // Gelen grup anahtarı → "accepted" | "replaced" | "unchanged" | "rejected" | "error"
-async function receiveGroupKey(sender, groupId, encPayload, signature) {
+async function receiveGroupKey(sender, groupId, encPayload, signature, rawKeyTs = null) {
     if (!groupId) return "error";
     const existing = await dbGet("group_keys", groupId);
+    const keyTs = parseKeyTs(rawKeyTs);
+    const lastTs = existing ? await getGroupKeyTs(groupId) : null;
 
     let sigValid = false;
     if (signature) {
-        sigValid = await verifyFrom(sender, groupKeySigData(sender, state.username, groupId, encPayload), signature);
+        sigValid = await verifyFrom(sender, groupKeySigData(sender, state.username, groupId, encPayload, keyTs), signature);
         if (!sigValid) {
             console.error(`[GroupKey] '${sender}' grup anahtarı imzası GEÇERSİZ — reddedildi (${groupId}).`);
             if (existing) {
@@ -315,13 +350,20 @@ async function receiveGroupKey(sender, groupId, encPayload, signature) {
 
     if (existing && String(existing).toLowerCase() === keyHex) return "unchanged";
 
-    if (decideGroupKey(!!existing, !!signature, sigValid) !== "accept") {
+    if (decideGroupKey(!!existing, !!signature, sigValid, keyTs, lastTs) !== "accept") {
+        if (lastTs !== null && signature) {
+            console.error(`[GroupKey] Stale key from '${sender}' rejected (${groupId}).`);
+            await addGroupSystemMessage(groupId, `⚠️ WARNING: A group key from '${sender}' was older than the current one (possible replay) and was rejected. Kept current key.`);
+            return "rejected";
+        }
         console.error(`[GroupKey] Unsigned key rotation from '${sender}' rejected (${groupId}).`);
         await addGroupSystemMessage(groupId, `⚠️ WARNING: '${sender}' sent an unsigned group key rotation, which was rejected. Kept previous key.`);
         return "rejected";
     }
 
     await dbSet("group_keys", groupId, keyHex);
+    if (keyTs !== null) await dbSet("group_keys", "ts:" + groupId, keyTs);
+    else await dbDel("group_keys", "ts:" + groupId);
     if (existing) {
         await addGroupSystemMessage(groupId, `🔑 '${sender}' rotated the group key.`);
         return "replaced";
@@ -649,7 +691,7 @@ export function connectWebSocket() {
             else if (data.type === "group_key_dist") {
                 // İmza + değiştirme kuralı receiveGroupKey/decideGroupKey'de (K2)
                 await receiveGroupKey(data.sender, data.group_id, data.encrypted_payload || "",
-                                      data.signature || "");
+                                      data.signature || "", data.key_ts ?? null);
             }
             
             // Group Message received

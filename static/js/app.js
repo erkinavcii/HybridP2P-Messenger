@@ -7,7 +7,9 @@ import {
     queryUserPresence,
     sendTyping,
     sendFrameWithFallback,
-    sendGroupKeyTo
+    sendGroupKeyTo,
+    saveLocalGroupKey,
+    deleteGroupKey
 } from './ws.js';
 import {
     renderInbox,
@@ -224,7 +226,7 @@ if (newChatConfirmBtn) {
                 const groupId = "group_" + crypto.randomUUID().replace(/-/g, "").substring(0, 12);
                 const groupKeyHex = await generateSymmetricKeyHex();
                 
-                await dbSet("group_keys", groupId, groupKeyHex);
+                await saveLocalGroupKey(groupId, groupKeyHex);
                 
                 const allMembers = [...members];
                 if (!allMembers.includes(state.username)) {
@@ -316,7 +318,7 @@ async function rotateGroupKey(groupId, { silent = false } = {}) {
     if (!groupId) return false;
     try {
         const groupKeyHex = await generateSymmetricKeyHex();
-        await dbSet("group_keys", groupId, groupKeyHex);
+        await saveLocalGroupKey(groupId, groupKeyHex);
 
         const path = `/api/groups/${groupId}/members`;
         const headers = await makeAuthHeadersJS(state.username, state.privateKeyPem, "GET", path);
@@ -355,7 +357,7 @@ async function leaveGroup(groupId) {
 
         if (res.status === 200) {
             delete state.chats[groupId];
-            await dbDel("group_keys", groupId);
+            await deleteGroupKey(groupId);
             await persistChats();
 
             if (state.recipient === groupId) {

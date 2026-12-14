@@ -15,11 +15,15 @@ Veritabanı konumu:
 """
 
 import sqlite3
+import time
 from pathlib import Path
 from datetime import datetime, timezone
 
 
 KEYS_DIR = Path.home() / ".hybridp2p_messenger"
+
+# save_group_key: damga verilmezse yerelde üretilmiş anahtar sayılır
+AUTO_KEY_TS = object()
 
 
 class MessageStore:
@@ -76,9 +80,14 @@ class MessageStore:
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS group_keys (
                 group_id     TEXT PRIMARY KEY,
-                key_hex      TEXT NOT NULL
+                key_hex      TEXT NOT NULL,
+                key_ts       INTEGER
             )
         """)
+        # Eski veritabanları: anahtarın sürüm damgası (gkd:v2, tekrar oynatma koruması)
+        gk_cols = {r[1] for r in cursor.execute("PRAGMA table_info(group_keys)").fetchall()}
+        if "key_ts" not in gk_cols:
+            cursor.execute("ALTER TABLE group_keys ADD COLUMN key_ts INTEGER")
 
         # Contacts tablosu — lokal kimlik kartları için
         cursor.execute("""
@@ -493,15 +502,35 @@ class MessageStore:
         finally:
             conn.close()
 
-    def save_group_key(self, group_id: str, key_hex: str):
-        """Grubun simetrik AES anahtarını yerel olarak kaydeder."""
+    def save_group_key(self, group_id: str, key_hex: str, key_ts=AUTO_KEY_TS):
+        """Grubun simetrik AES anahtarını yerel olarak kaydeder.
+
+        key_ts: anahtarın sürüm damgası (ms). Varsayılan: yerelde üretilen anahtar
+        için max(şimdi, önceki damga + 1). Başkasından gelen anahtarda gelen damga
+        verilir; damgasız (eski istemci) anahtar için None.
+        """
         conn = sqlite3.connect(self.db_path)
         try:
+            if key_ts is AUTO_KEY_TS:
+                row = conn.execute("SELECT key_ts FROM group_keys WHERE group_id = ?",
+                                   (group_id,)).fetchone()
+                prev = row[0] if row and row[0] is not None else 0
+                key_ts = max(int(time.time() * 1000), prev + 1)
             conn.execute(
-                "INSERT OR REPLACE INTO group_keys (group_id, key_hex) VALUES (?, ?)",
-                (group_id, key_hex)
+                "INSERT OR REPLACE INTO group_keys (group_id, key_hex, key_ts) VALUES (?, ?, ?)",
+                (group_id, key_hex, key_ts)
             )
             conn.commit()
+        finally:
+            conn.close()
+
+    def get_group_key_ts(self, group_id: str):
+        """Saklı grup anahtarının sürüm damgası (ms) ya da None (yok / eski istemciden)."""
+        conn = sqlite3.connect(self.db_path)
+        try:
+            row = conn.execute("SELECT key_ts FROM group_keys WHERE group_id = ?",
+                               (group_id,)).fetchone()
+            return row[0] if row else None
         finally:
             conn.close()
 

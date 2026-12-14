@@ -132,8 +132,11 @@ def test_change_without_msg_uid_is_dropped(pair):
         ws_b = await bob.connect()
         try:
             await ws_b.send(json.dumps({"type": "message_delete", "recipient": alice.name, "signature": "s"}))
+            # Önceki testlerden geç gelen (msg_uid'li) kuyruk çerçeveleri sayılmaz;
+            # yalnızca msg_uid'siz çerçevenin iletilmediği denetlenir.
             with pytest.raises(asyncio.TimeoutError):
-                await recv_until(ws_a, "message_delete", timeout=1.0)
+                await recv_until(ws_a, "message_delete", timeout=1.0,
+                                 match=lambda d: not d.get("msg_uid"))
         finally:
             await ws_a.close(); await ws_b.close()
     run(go())

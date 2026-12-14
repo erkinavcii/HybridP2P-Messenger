@@ -208,8 +208,9 @@ async def relay_group_key_dist(sender: str, message: dict) -> str:
     hiçbir şey iletilmez/kuyruğa yazılmaz. Eskiden herhangi bir kayıtlı kullanıcı
     group_id'yi bilerek bir üyenin grup anahtarını değiştirebiliyordu.
 
-    `signature` (gkd:v1:gönderen:alıcı:grup:yük üzerinde RSA-PSS) sunucuda
-    doğrulanmaz, aynen taşınır; eski istemciler göndermez → "" (alıcı karar verir).
+    `signature` (gkd:v1 ya da key_ts içeren gkd:v2 verisi üzerinde RSA-PSS)
+    sunucuda doğrulanmaz, aynen taşınır; eski istemciler göndermez → "".
+    `key_ts` (pozitif tam sayı) varsa aynen taşınır.
 
     Dönüş: "delivered_online" | "stored_offline" | GROUP_KEY_REJECTED
     """
@@ -237,9 +238,15 @@ async def relay_group_key_dist(sender: str, message: dict) -> str:
         "signature": signature,
         "timestamp": message.get("timestamp") or datetime.now(timezone.utc).isoformat(),
     }
+    extra = {"group_id": group_id, "signature": signature}
+    # gkd:v2: anahtarın sürüm damgası imzaya dahil; alıcı eski anahtarın tekrar
+    # oynatılmasını bununla reddeder. Eski istemciler göndermez (v1).
+    key_ts = message.get("key_ts")
+    if isinstance(key_ts, int) and not isinstance(key_ts, bool) and key_ts > 0:
+        frame["key_ts"] = key_ts
+        extra["key_ts"] = key_ts
     return await relay_or_queue(sender, recipient, frame, "group_key_dist",
-                                frame["encrypted_payload"],
-                                {"group_id": group_id, "signature": signature})
+                                frame["encrypted_payload"], extra)
 
 
 @router.get("/api/chat_settings/{username}")
@@ -535,8 +542,10 @@ async def send_ws_fallback(
                 await db.commit()
                 
     elif msg_type == "group_key_dist":
-        if await relay_group_key_dist(x_username, message) == GROUP_KEY_REJECTED:
+        status = await relay_group_key_dist(x_username, message)
+        if status == GROUP_KEY_REJECTED:
             raise HTTPException(status_code=403, detail="Gönderen ve alıcı bu grubun üyesi değil.")
+        _raise_if_rejected(status)
 
     elif msg_type == "group_message":
         group_id = message.get("group_id", "")

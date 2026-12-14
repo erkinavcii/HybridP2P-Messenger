@@ -175,7 +175,7 @@ def _pending_row_to_frame(row) -> dict | None:
             "timestamp": row["timestamp"],
         }
     if row_type == "group_key_dist":
-        return {
+        frame = {
             "type": "group_key_dist",
             "sender": row["sender"],
             "group_id": extra.get("group_id", ""),
@@ -183,6 +183,9 @@ def _pending_row_to_frame(row) -> dict | None:
             "signature": extra.get("signature", ""),
             "timestamp": row["timestamp"],
         }
+        if extra.get("key_ts"):
+            frame["key_ts"] = extra["key_ts"]
+        return frame
     if row_type == "group_message":
         return {
             "type": "group_message",

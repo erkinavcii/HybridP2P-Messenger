@@ -16,6 +16,7 @@ router = APIRouter()
 # veri parçası olarak kullanıldığı için serbest metin kabul edilmez.
 # İstemciler aynı kuralı UX için tekrarlar ama bağlayıcı olan buradaki kontroldür.
 USERNAME_RE = re.compile(r"^[a-z0-9_]{2,32}$")
+RESERVED_PREFIX = "group_"
 
 class UserRegisterRequest(BaseModel):
     """Kullanıcı kayıt isteği — username, public key PEM, timestamp ve imza."""
@@ -36,6 +37,11 @@ async def register_user(request: Request, req: UserRegisterRequest):
             status_code=400,
             detail="Geçersiz kullanıcı adı: 2-32 karakter, yalnızca küçük harf, rakam ve alt çizgi (_).",
         )
+    # Grup kimlikleri "group_" ile başlar; istemciler alıcıyı bu önekle gruba
+    # yönlendirir. Böyle bir kullanıcı adı grup sohbetiyle karışırdı (M2).
+    if req.username.startswith(RESERVED_PREFIX):
+        raise HTTPException(status_code=400,
+                            detail=f"Kullanıcı adı '{RESERVED_PREFIX}' ile başlayamaz (gruplara ayrılmış).")
 
     try:
         req_dt = datetime.fromisoformat(req.timestamp.replace("Z", "+00:00"))

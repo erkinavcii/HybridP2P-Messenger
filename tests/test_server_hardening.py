@@ -164,3 +164,22 @@ def test_purge_expired_removes_old_rows_only(temp_db):
             cur = await db.execute("SELECT uuid FROM file_store")
             assert [r[0] for r in await cur.fetchall()] == ["yeni"]
     run(go())
+
+
+# ── Kullanıcı adı / grup kimliği (M2) ────────────────────────────────────────
+
+def test_username_with_group_prefix_rejected(server, keypair_pool):
+    from conftest import register
+    priv, pub = keypair_pool[0]
+    assert register(server, "group_sahte", priv, pub).status_code == 400
+
+
+def test_group_create_requires_registered_members_and_group_prefix(alice, bob):
+    import uuid
+    gid = f"group_{uuid.uuid4().hex[:12]}"
+    r = alice.post("/api/groups", {"group_id": gid, "group_name": "x", "creator": alice.name,
+                                   "members": [bob.name, "kimse_yok_xyz"]})
+    assert r.status_code == 404
+    r = alice.post("/api/groups", {"group_id": "benim_grubum", "group_name": "x",
+                                   "creator": alice.name, "members": [bob.name]})
+    assert r.status_code == 400

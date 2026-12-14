@@ -1,9 +1,13 @@
+import re
 from fastapi import APIRouter, Request, HTTPException, Header
 from pydantic import BaseModel
 from server.database import db_session
 from server.auth import verify_request_signature
 
 router = APIRouter()
+
+# İstemciler "group_" + 12 hex üretir; eski gruplar bozulmasın diye geniş tutuldu.
+GROUP_ID_RE = re.compile(r"^group_[a-z0-9_]{1,58}$")
 
 class GroupCreateRequest(BaseModel):
     """Grup olusturma istegi."""
@@ -30,7 +34,20 @@ async def create_group(
     await verify_request_signature(request, x_username, x_timestamp, x_signature)
     if x_username != req.creator:
         raise HTTPException(status_code=403, detail="Yetkisiz erişim.")
+    if not GROUP_ID_RE.fullmatch(req.group_id):
+        raise HTTPException(status_code=400, detail="Geçersiz grup kimliği (group_ ile başlamalı).")
     async with db_session() as db:
+        # Yalnızca kayıtlı kullanıcılar üye olabilir (eskiden her ad yazılıyordu)
+        names = sorted({m for m in req.members if m and m != req.creator})
+        if names:
+            placeholders = ",".join("?" * len(names))
+            cur = await db.execute(
+                f"SELECT username FROM users WHERE username IN ({placeholders})", names)
+            known = {r["username"] for r in await cur.fetchall()}
+            missing = [n for n in names if n not in known]
+            if missing:
+                raise HTTPException(status_code=404,
+                                    detail=f"Kayıtlı olmayan üye: {', '.join(missing)}")
         try:
             # Grubu oluştur
             await db.execute(

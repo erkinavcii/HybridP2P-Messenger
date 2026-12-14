@@ -4,8 +4,10 @@ import hashlib
 from datetime import datetime, timezone
 from fastapi import APIRouter, Request, HTTPException, Header
 from pydantic import BaseModel, Field
-from server.config import MAX_FILE_SIZE, MAX_WS_MESSAGE_SIZE
+from server.config import MAX_FILE_SIZE, MAX_WS_MESSAGE_SIZE, FILE_STORE_MAX_BYTES_PER_SENDER
 from server.database import db_session
+from server.offline_queue import (queue_offline, QUEUE_REJECTED, QUEUE_REJECTIONS,
+                                  UNKNOWN_RECIPIENT)
 from server.auth import verify_request_signature
 from server.websocket_manager import manager
 from server.limiter import limiter
@@ -74,24 +76,33 @@ def _resolve_chat_partner(chat_id: str, username: str, known_users: set[str] | N
     return None
 
 
+DELIVERED = "delivered_online"
+STORED = "stored_offline"
+
+
 async def relay_or_queue(sender: str, recipient: str, frame: dict, msg_type: str,
-                         encrypted_payload: str = "", extra: dict | None = None) -> bool:
+                         encrypted_payload: str = "", extra: dict | None = None) -> str:
     """Çerçeveyi alıcıya canlı iletir; alıcı çevrimdışıysa VEYA canlı gönderim
     başarısız olursa (kayıtlı ama bağlantısı ölmüş) offline kuyruğa yazar.
 
-    True = canlı teslim edildi, False = kuyruğa alındı. Eskiden canlı gönderim
-    hatası mesajın sessizce kaybolmasına yol açabiliyordu.
+    Dönüş: DELIVERED | STORED | UNKNOWN_RECIPIENT | QUEUE_REJECTED.
+    Eskiden canlı gönderim hatası mesajın sessizce kaybolmasına yol açabiliyordu.
     """
     if manager.is_online(recipient) and await manager.send_to_user(recipient, frame):
-        return True
+        return DELIVERED
     async with db_session() as db:
-        await db.execute(
-            """INSERT INTO offline_msgs (sender, recipient, encrypted_payload, msg_type, extra_data, timestamp)
-               VALUES (?, ?, ?, ?, ?, ?)""",
-            (sender, recipient, encrypted_payload, msg_type, json.dumps(extra or {}),
-             frame.get("timestamp") or datetime.now(timezone.utc).isoformat()))
+        status = await queue_offline(db, sender, recipient, msg_type, extra, encrypted_payload,
+                                     frame.get("timestamp") or datetime.now(timezone.utc).isoformat())
         await db.commit()
-    return False
+    return status
+
+
+def _raise_if_rejected(status: str) -> None:
+    """Kuyruk reddini REST yanıtına çevirir: alıcı yoksa 404, kuyruk doluysa 429."""
+    if status == UNKNOWN_RECIPIENT:
+        raise HTTPException(status_code=404, detail="Alıcı kayıtlı değil.")
+    if status == QUEUE_REJECTED:
+        raise HTTPException(status_code=429, detail="Alıcının bekleyen mesaj kuyruğu dolu.")
 
 
 def build_file_message_frame(sender: str, message: dict) -> dict:
@@ -136,11 +147,14 @@ def build_message_frame(sender: str, message: dict) -> tuple[dict, dict]:
     return frame, extra
 
 
-async def relay_message_change(sender: str, message: dict, msg_type: str) -> bool:
+INVALID_CHANGE = "rejected_invalid"
+
+
+async def relay_message_change(sender: str, message: dict, msg_type: str) -> str:
     """message_edit / message_delete: imzalı, msg_uid ile hedeflenen değişiklik."""
     recipient = message.get("recipient", "")
     if not recipient or recipient == sender or not message.get("msg_uid"):
-        return False
+        return INVALID_CHANGE
     frame = {
         "type": msg_type,
         "sender": sender,
@@ -177,11 +191,9 @@ async def relay_avatar_update(sender: str, message: dict) -> bool:
         await db.execute(
             "DELETE FROM offline_msgs WHERE sender = ? AND recipient = ? AND msg_type = 'avatar_update'",
             (sender, recipient))
-        await db.execute(
-            """INSERT INTO offline_msgs (sender, recipient, encrypted_payload, msg_type, extra_data, timestamp)
-               VALUES (?, ?, ?, 'avatar_update', ?, ?)""",
-            (sender, recipient, frame["encrypted_payload"],
-             json.dumps({"signature": frame["signature"]}), frame["timestamp"]))
+        await queue_offline(db, sender, recipient, "avatar_update",
+                            {"signature": frame["signature"]}, frame["encrypted_payload"],
+                            frame["timestamp"])
         await db.commit()
     return False
 
@@ -225,10 +237,9 @@ async def relay_group_key_dist(sender: str, message: dict) -> str:
         "signature": signature,
         "timestamp": message.get("timestamp") or datetime.now(timezone.utc).isoformat(),
     }
-    delivered = await relay_or_queue(sender, recipient, frame, "group_key_dist",
-                                     frame["encrypted_payload"],
-                                     {"group_id": group_id, "signature": signature})
-    return "delivered_online" if delivered else "stored_offline"
+    return await relay_or_queue(sender, recipient, frame, "group_key_dist",
+                                frame["encrypted_payload"],
+                                {"group_id": group_id, "signature": signature})
 
 
 @router.get("/api/chat_settings/{username}")
@@ -312,12 +323,8 @@ async def rest_ephemeral_toggle(
             await manager.send_to_user(req.recipient, toggle_msg)
         else:
             # Offline → kuyruğa ekle
-            await db.execute(
-                """INSERT INTO offline_msgs
-                   (sender, recipient, msg_type, extra_data, timestamp)
-                   VALUES (?, ?, 'ephemeral_toggle', ?, ?)""",
-                (req.sender, req.recipient, json.dumps({"ephemeral": req.ephemeral}), ts)
-            )
+            await queue_offline(db, req.sender, req.recipient, "ephemeral_toggle",
+                                {"ephemeral": req.ephemeral}, timestamp=ts)
             await db.commit()
 
         return {"status": "ok", "ephemeral": req.ephemeral, "chat_id": chat_id}
@@ -349,6 +356,19 @@ async def upload_file(
 
     file_uuid = str(uuid_lib.uuid4())
     async with db_session() as db:
+        # Gönderen başına indirilmeyi bekleyen toplam boyut sınırı (S4)
+        cursor = await db.execute(
+            "SELECT COALESCE(SUM(LENGTH(encrypted_data)), 0) AS n FROM file_store WHERE sender = ?",
+            (req.sender,))
+        pending = ((await cursor.fetchone())["n"] * 3) // 4
+        if pending + estimated_size > FILE_STORE_MAX_BYTES_PER_SENDER:
+            raise HTTPException(
+                status_code=507,
+                detail="Henüz indirilmemiş dosyalarınız depolama sınırını dolduruyor. "
+                       "Alıcılar indirdikçe ya da süreleri dolunca yer açılır.")
+        cursor = await db.execute("SELECT 1 FROM users WHERE username = ?", (req.recipient,))
+        if not await cursor.fetchone():
+            raise HTTPException(status_code=404, detail=f"Alıcı '{req.recipient}' kayıtlı değil.")
         await db.execute(
             """INSERT INTO file_store
                (uuid, sender, recipient, encrypted_data, original_name, file_type)
@@ -439,13 +459,10 @@ async def send_offline_message(
         return {"status": "delivered", "message": "Mesaj alıcıya WebSocket üzerinden iletildi."}
     else:
         async with db_session() as db:
-            await db.execute(
-                """INSERT INTO offline_msgs (sender, recipient, encrypted_payload, msg_type, extra_data, timestamp)
-                   VALUES (?, ?, ?, 'message', ?, ?)""",
-                (req.sender, req.recipient, req.encrypted_payload,
-                 json.dumps({"view_once": req.view_once}), ts)
-            )
+            status = await queue_offline(db, req.sender, req.recipient, "message",
+                                         {"view_once": req.view_once}, req.encrypted_payload, ts)
             await db.commit()
+        _raise_if_rejected(status)
         print(f"[Server] Stored offline message (REST) from '{req.sender}' to '{req.recipient}'")
         return {"status": "stored", "message": "Mesaj şifreli olarak saklandı."}
 
@@ -475,13 +492,15 @@ async def send_ws_fallback(
     
     if msg_type == "message":
         frame, extra = build_message_frame(x_username, message)
-        await relay_or_queue(x_username, message.get("recipient", ""), frame, "message",
-                             frame["encrypted_payload"], extra)
+        status = await relay_or_queue(x_username, message.get("recipient", ""), frame, "message",
+                                      frame["encrypted_payload"], extra)
+        _raise_if_rejected(status)
 
     elif msg_type == "file_message":
         recipient = message.get("recipient", "")
         file_msg = build_file_message_frame(x_username, message)
-        await relay_or_queue(x_username, recipient, file_msg, "file_message", "", file_msg)
+        status = await relay_or_queue(x_username, recipient, file_msg, "file_message", "", file_msg)
+        _raise_if_rejected(status)
                 
     elif msg_type == "ephemeral_toggle":
         recipient = message.get("recipient", "")
@@ -511,12 +530,8 @@ async def send_ws_fallback(
             if manager.is_online(recipient):
                 await manager.send_to_user(recipient, toggle_payload)
             else:
-                await db.execute(
-                    """INSERT INTO offline_msgs
-                       (sender, recipient, msg_type, extra_data, timestamp)
-                       VALUES (?, ?, 'ephemeral_toggle', ?, ?)""",
-                    (x_username, recipient, json.dumps({"ephemeral": ephemeral}), timestamp)
-                )
+                await queue_offline(db, x_username, recipient, "ephemeral_toggle",
+                                    {"ephemeral": ephemeral}, timestamp=timestamp)
                 await db.commit()
                 
     elif msg_type == "group_key_dist":
@@ -560,13 +575,9 @@ async def send_ws_fallback(
                 if manager.is_online(recipient):
                     await manager.send_to_user(recipient, group_msg_payload)
                 else:
-                    await db.execute(
-                        """INSERT INTO offline_msgs
-                           (sender, recipient, encrypted_payload, msg_type, extra_data, timestamp)
-                           VALUES (?, ?, ?, 'group_message', ?, ?)""",
-                        (x_username, recipient, encrypted_payload,
-                         json.dumps({"group_id": group_id, "signature": signature}), timestamp)
-                    )
+                    await queue_offline(db, x_username, recipient, "group_message",
+                                        {"group_id": group_id, "signature": signature},
+                                        encrypted_payload, timestamp)
             await db.commit()
 
     elif msg_type == "avatar_update":
@@ -589,11 +600,8 @@ async def send_ws_fallback(
             await manager.send_to_user(recipient, receipt_payload)
         else:
             async with db_session() as db:
-                await db.execute(
-                    """INSERT INTO offline_msgs (sender, recipient, msg_type, extra_data, timestamp)
-                       VALUES (?, ?, 'read_receipt', ?, ?)""",
-                    (x_username, recipient, json.dumps({"timestamp": timestamp}), timestamp)
-                )
+                await queue_offline(db, x_username, recipient, "read_receipt",
+                                    {"timestamp": timestamp}, timestamp=timestamp)
                 await db.commit()
             
     return {"status": "ok", "delivered_or_stored": True}
@@ -616,7 +624,7 @@ async def fetch_offline_messages(
         raise HTTPException(status_code=403, detail="Yetkisiz erişim.")
     async with db_session() as db:
         cursor = await db.execute(
-            "SELECT id, sender, encrypted_payload, extra_data, timestamp FROM offline_msgs WHERE recipient = ? AND msg_type = 'message' ORDER BY timestamp ASC",
+            "SELECT id, sender, encrypted_payload, extra_data, timestamp FROM offline_msgs WHERE recipient = ? AND msg_type = 'message' ORDER BY id ASC",
             (username,)
         )
         rows = await cursor.fetchall()
@@ -638,9 +646,13 @@ async def fetch_offline_messages(
             })
 
         if messages:
+            # Yalnızca okunan satırlar silinir (S3): okuma ile silme arasında gelen
+            # mesaj eskiden bu toplu DELETE ile birlikte kayboluyordu.
+            ids = [m["id"] for m in messages]
+            placeholders = ",".join("?" * len(ids))
             await db.execute(
-                "DELETE FROM offline_msgs WHERE recipient = ? AND msg_type = 'message'",
-                (username,)
+                f"DELETE FROM offline_msgs WHERE recipient = ? AND id IN ({placeholders})",
+                (username, *ids)
             )
             await db.commit()
 

@@ -17,9 +17,11 @@ from slowapi import _rate_limit_exceeded_handler
 
 from crypto_utils import verify_signature, pem_string_to_public_key
 from server.config import (
-    HOST, PORT, CORS_ORIGINS, ALLOWED_HOSTS, START_TIME, MAX_WS_MESSAGE_SIZE
+    HOST, PORT, CORS_ORIGINS, ALLOWED_HOSTS, START_TIME, MAX_WS_MESSAGE_SIZE,
+    WS_RATE_PER_SECOND, WS_RATE_BURST, CLEANUP_INTERVAL_SECONDS,
 )
-from server.database import init_database, db_session
+from server.database import init_database, db_session, purge_expired
+from server.offline_queue import queue_offline, QUEUE_REJECTIONS
 from server.websocket_manager import manager
 from server.limiter import limiter
 
@@ -38,8 +40,43 @@ async def lifespan(app: FastAPI):
     """Uygulama başlarken veritabanını oluşturur."""
     await init_database()
     print("[DB] Database ready. Relay server started.")
+    cleanup_task = asyncio.create_task(_cleanup_loop())
     yield
+    cleanup_task.cancel()
     print("[Server] Relay server shutting down.")
+
+
+async def _cleanup_loop():
+    """Süresi dolan kuyruk kayıtlarını ve indirilmeyen dosyaları düzenli siler (S4)."""
+    while True:
+        try:
+            n_msgs, n_files = await purge_expired()
+            if n_msgs or n_files:
+                print(f"[Cleanup] {n_msgs} süresi dolmuş kuyruk kaydı, {n_files} dosya silindi.")
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            print(f"[Cleanup] Temizlik hatası: {e}")
+        await asyncio.sleep(CLEANUP_INTERVAL_SECONDS)
+
+
+class _TokenBucket:
+    """Bağlantı başına basit jeton kovası (WebSocket hız sınırı, S4)."""
+
+    def __init__(self, rate: float, burst: int):
+        self.rate = rate
+        self.burst = burst
+        self.tokens = float(burst)
+        self.last = time.monotonic()
+
+    def allow(self) -> bool:
+        now = time.monotonic()
+        self.tokens = min(self.burst, self.tokens + (now - self.last) * self.rate)
+        self.last = now
+        if self.tokens >= 1:
+            self.tokens -= 1
+            return True
+        return False
 
 
 app = FastAPI(
@@ -182,7 +219,7 @@ async def _deliver_pending_messages(username: str):
     """
     async with db_session() as db:
         cursor = await db.execute(
-            "SELECT id, sender, encrypted_payload, msg_type, extra_data, timestamp FROM offline_msgs WHERE recipient = ? ORDER BY timestamp ASC",
+            "SELECT id, sender, encrypted_payload, msg_type, extra_data, timestamp FROM offline_msgs WHERE recipient = ? ORDER BY id ASC",
             (username,)
         )
         rows = await cursor.fetchall()
@@ -276,9 +313,25 @@ async def websocket_endpoint(websocket: WebSocket, username: str):
 
     try:
         await _deliver_pending_messages(username)
+        bucket = _TokenBucket(WS_RATE_PER_SECOND, WS_RATE_BURST)
+        rate_warned = False
 
         while True:
             data = await websocket.receive_text()
+
+            # Hız sınırı: kovası boşalan bağlantının çerçevesi işlenmez (S4).
+            # Uyarı, kova yeniden dolana kadar bir kez gönderilir.
+            if not bucket.allow():
+                if not rate_warned:
+                    rate_warned = True
+                    await manager.send_to_user(username, {
+                        "type": "error",
+                        "code": "rate_limited",
+                        "message": "Çok hızlı mesaj gönderiliyor; bazı mesajlar iletilmedi.",
+                    })
+                    print(f"[WS] '{username}' hız sınırını aştı, çerçeveler atlanıyor.")
+                continue
+            rate_warned = False
 
             # Boyut sınırı: aşan mesaj işlenmez, bağlantı açık kalır
             if len(data) > MAX_WS_MESSAGE_SIZE:
@@ -309,18 +362,22 @@ async def websocket_endpoint(websocket: WebSocket, username: str):
             if msg_type == "message":
                 recipient = message.get("recipient", "")
                 frame, extra = build_message_frame(username, message)
-                delivered = await relay_or_queue(username, recipient, frame, "message",
-                                                 frame["encrypted_payload"], extra)
+                status = await relay_or_queue(username, recipient, frame, "message",
+                                              frame["encrypted_payload"], extra)
                 await manager.send_to_user(username, {
                     "type": "delivery_ack",
                     "recipient": recipient,
-                    "status": "delivered_online" if delivered else "stored_offline",
+                    "status": status,
                 })
 
             elif msg_type == "file_message":
                 recipient = message.get("recipient", "")
                 file_msg = build_file_message_frame(username, message)
-                await relay_or_queue(username, recipient, file_msg, "file_message", "", file_msg)
+                status = await relay_or_queue(username, recipient, file_msg, "file_message", "", file_msg)
+                if status in QUEUE_REJECTIONS:
+                    await manager.send_to_user(username, {
+                        "type": "delivery_ack", "recipient": recipient, "status": status,
+                    })
 
             elif msg_type == "ephemeral_toggle":
                 recipient = message.get("recipient", "")
@@ -351,23 +408,18 @@ async def websocket_endpoint(websocket: WebSocket, username: str):
                     if manager.is_online(recipient):
                         await manager.send_to_user(recipient, toggle_payload)
                     else:
-                        async with db_session() as db_inner:
-                            await db_inner.execute(
-                                """INSERT INTO offline_msgs
-                                   (sender, recipient, msg_type, extra_data, timestamp)
-                                   VALUES (?, ?, 'ephemeral_toggle', ?, ?)""",
-                                (sender, recipient, json.dumps({"ephemeral": ephemeral}), ts)
-                            )
-                            await db_inner.commit()
+                        await queue_offline(db, sender, recipient, "ephemeral_toggle",
+                                            {"ephemeral": ephemeral}, timestamp=ts)
+                        await db.commit()
 
             elif msg_type == "group_key_dist":
                 # Üyelik kontrolü + imzanın aynen taşınması relay_group_key_dist'te (K2)
                 status = await relay_group_key_dist(username, message)
-                if status == GROUP_KEY_REJECTED:
+                if status == GROUP_KEY_REJECTED or status in QUEUE_REJECTIONS:
                     await manager.send_to_user(username, {
                         "type": "delivery_ack",
                         "recipient": message.get("group_id", ""),
-                        "status": GROUP_KEY_REJECTED,
+                        "status": status,
                     })
 
             elif msg_type == "avatar_update":
@@ -391,12 +443,8 @@ async def websocket_endpoint(websocket: WebSocket, username: str):
                     await manager.send_to_user(recipient, receipt_payload)
                 else:
                     async with db_session() as db:
-                        await db.execute(
-                            """INSERT INTO offline_msgs
-                               (sender, recipient, msg_type, extra_data, timestamp)
-                               VALUES (?, ?, 'read_receipt', ?, ?)""",
-                            (sender, recipient, json.dumps({"timestamp": timestamp}), timestamp)
-                        )
+                        await queue_offline(db, sender, recipient, "read_receipt",
+                                            {"timestamp": timestamp}, timestamp=timestamp)
                         await db.commit()
 
             elif msg_type == "group_message":
@@ -443,14 +491,9 @@ async def websocket_endpoint(websocket: WebSocket, username: str):
                         if manager.is_online(recipient):
                             await manager.send_to_user(recipient, group_msg_payload)
                         else:
-                            await db.execute(
-                                """INSERT INTO offline_msgs
-                                   (sender, recipient, encrypted_payload, msg_type, extra_data, timestamp)
-                                   VALUES (?, ?, ?, 'group_message', ?, ?)""",
-                                (sender, recipient, encrypted_payload, 
-                                 json.dumps({"group_id": group_id, "signature": signature}),
-                                 timestamp)
-                            )
+                            await queue_offline(db, sender, recipient, "group_message",
+                                                {"group_id": group_id, "signature": signature},
+                                                encrypted_payload, timestamp)
                     await db.commit()
 
             elif msg_type == "ping":

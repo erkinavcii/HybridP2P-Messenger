@@ -1,7 +1,6 @@
 """WebSocket ve REST fallback mesaj boyut sınırı."""
 
 import json
-import uuid
 
 import pytest
 import websockets
@@ -14,17 +13,23 @@ def sender(make_user):
     return make_user("lim")
 
 
+@pytest.fixture(scope="module")
+def target(make_user):
+    """Kayıtlı alıcı: sunucu artık kayıtsız alıcıya kuyruk açmıyor."""
+    return make_user("limrcv")
+
+
 async def _still_alive(ws):
     await ws.send(json.dumps({"type": "ping"}))
     await recv_until(ws, "pong")
 
 
-def test_message_under_limit_is_accepted(server, sender):
+def test_message_under_limit_is_accepted(server, sender, target):
     async def go():
         ws = await sender.connect()
         try:
             payload = "A" * (server.max_ws - 2000)
-            await ws.send(json.dumps({"type": "message", "recipient": f"nobody_{uuid.uuid4().hex[:6]}",
+            await ws.send(json.dumps({"type": "message", "recipient": target.name,
                                       "encrypted_payload": payload}))
             ack = await recv_until(ws, "delivery_ack")
             assert ack["status"] == "stored_offline"
@@ -73,13 +78,13 @@ def test_frame_above_protocol_cap_closes_connection(server, sender):
     run(go())
 
 
-def test_rest_fallback_enforces_same_limit(server, sender):
+def test_rest_fallback_enforces_same_limit(server, sender, target):
     """WS sınırı REST fallback yolundan atlatılamamalı."""
     big = json.dumps({"type": "message", "recipient": "x",
                       "encrypted_payload": "A" * (server.max_ws + 1000)})
     assert sender.post("/api/send_ws_fallback", {"payload": big}).status_code == 422
 
-    small = json.dumps({"type": "message", "recipient": f"nobody_{uuid.uuid4().hex[:6]}",
+    small = json.dumps({"type": "message", "recipient": target.name,
                         "encrypted_payload": "küçük"})
     assert sender.post("/api/send_ws_fallback", {"payload": small}).status_code == 200
 

@@ -28,6 +28,28 @@ MAX_FILE_SIZE = int(os.getenv("HYBRIDP2P_MAX_FILE_SIZE", "10485760")) # default 
 # 256 KB; şifreli metin, SDP, avatar (~25 KB) ve link önizleme (~30 KB) için yeterli pay.
 MAX_WS_MESSAGE_SIZE = int(os.getenv("HYBRIDP2P_MAX_WS_MESSAGE_SIZE", "262144"))
 
+# ── Çevrimdışı kuyruk ve dosya deposu sınırları (S4) ──────────────────
+# Bir alıcının kuyruğunda bekleyebilecek en fazla kayıt. Aşılırsa yeni kayıt
+# reddedilir (gönderene "rejected_queue_full" döner); kuyruktaki eski mesajlar
+# silinmez. Tek bir gönderen bir alıcının kuyruğunu dolduramasın diye ayrıca
+# gönderen→alıcı başına daha küçük bir sınır var.
+OFFLINE_QUEUE_MAX_PER_RECIPIENT = int(os.getenv("HYBRIDP2P_QUEUE_MAX_PER_RECIPIENT", "5000"))
+OFFLINE_QUEUE_MAX_PER_SENDER = int(os.getenv("HYBRIDP2P_QUEUE_MAX_PER_SENDER", "1000"))
+# Teslim edilmeyen kuyruk kayıtları ve indirilmeyen dosyalar bu kadar gün sonra silinir.
+OFFLINE_TTL_DAYS = float(os.getenv("HYBRIDP2P_OFFLINE_TTL_DAYS", "30"))
+FILE_TTL_DAYS = float(os.getenv("HYBRIDP2P_FILE_TTL_DAYS", "14"))
+# Bir gönderenin indirilmeyi bekleyen dosyalarının toplam boyutu (bayt, base64 öncesi tahmin).
+FILE_STORE_MAX_BYTES_PER_SENDER = int(os.getenv("HYBRIDP2P_FILE_MAX_BYTES_PER_SENDER", str(200 * 1024 * 1024)))
+# Süresi dolan kayıtların temizlenme aralığı (saniye).
+CLEANUP_INTERVAL_SECONDS = int(os.getenv("HYBRIDP2P_CLEANUP_INTERVAL", "3600"))
+
+# ── WebSocket hız sınırı (S4) ─────────────────────────────────────────
+# Bağlantı başına jeton kovası: en fazla BURST çerçeve art arda, sonra saniyede
+# RATE çerçeve. Aşan çerçeve işlenmez, gönderene "rate_limited" hatası döner.
+# ICE adayları arama başında kısa bir patlama yapar; varsayılanlar buna yeter.
+WS_RATE_PER_SECOND = float(os.getenv("HYBRIDP2P_WS_RATE", "20"))
+WS_RATE_BURST = int(os.getenv("HYBRIDP2P_WS_BURST", "120"))
+
 cors_origins_raw = os.getenv("HYBRIDP2P_CORS_ORIGINS", "*")
 CORS_ORIGINS = [orig.strip() for orig in cors_origins_raw.split(",")] if cors_origins_raw else ["*"]
 

@@ -167,6 +167,30 @@ export async function verifiedMsgUid(sender, encryptedPayload, msgUid, uidSig) {
     return null;
 }
 
+// Sunucunun ret durumları (delivery_ack / WS error / REST kodu) → kullanıcıya metin.
+// Masaüstü karşılığı: desktop/ws_client.py::DELIVERY_PROBLEMS
+export function deliveryProblemText(status, recipient) {
+    switch (status) {
+        case "rejected_unknown_recipient":
+            return `⚠️ '${recipient}' is not registered on the server; the message was not sent.`;
+        case "rejected_queue_full":
+            return `⚠️ Too many messages are waiting for '${recipient}'; the message was not sent. Try again after they come online.`;
+        case "rate_limited":
+            return "⚠️ You are sending too fast; the last message was rejected by the server. Try again in a few seconds.";
+        case "payload_too_large":
+            return "⚠️ The message was too large and was not sent.";
+        default:
+            return null;
+    }
+}
+
+function showDeliveryProblem(status, recipient) {
+    const text = deliveryProblemText(status, recipient || "");
+    const partner = recipient || state.recipient;
+    if (!text || !partner) return;
+    window.dispatchEvent(new CustomEvent('system-message', { detail: { partner, text } }));
+}
+
 // Canlı WS varsa oradan, yoksa REST fallback ile gönderir.
 export async function sendFrameWithFallback(frame) {
     if (state.ws && state.ws.readyState === WebSocket.OPEN) {
@@ -177,7 +201,12 @@ export async function sendFrameWithFallback(frame) {
     const bodyText = JSON.stringify({ payload: JSON.stringify(frame) });
     const headers = await makeAuthHeadersJS(state.username, state.privateKeyPem, "POST", path, bodyText);
     headers["Content-Type"] = "application/json";
-    await fetch(`${API_URL}${path}`, { method: "POST", headers, body: bodyText });
+    const res = await fetch(`${API_URL}${path}`, { method: "POST", headers, body: bodyText });
+    const status = { 404: "rejected_unknown_recipient", 413: "payload_too_large",
+                     422: "payload_too_large", 429: "rejected_queue_full" }[res.status];
+    if (status && (frame.type === "message" || frame.type === "file_message")) {
+        showDeliveryProblem(status, frame.recipient);
+    }
 }
 
 // Kendi mesajımızı karşı tarafta düzenler (message_edit) veya siler (message_delete).
@@ -662,6 +691,13 @@ export function connectWebSocket() {
             // 5. Delivery Status Ack
             else if (data.type === "delivery_ack") {
                 console.log("Delivery ack:", data);
+                showDeliveryProblem(data.status, data.recipient);
+            }
+
+            // Sunucu bir çerçeveyi reddetti (boyut, hız sınırı, bozuk JSON)
+            else if (data.type === "error") {
+                console.warn("Server rejected a frame:", data.code, data.message || "");
+                showDeliveryProblem(data.code, null);
             }
             
             // 6. Read Receipt received

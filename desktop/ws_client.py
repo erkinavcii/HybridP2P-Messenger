@@ -59,6 +59,13 @@ class InvalidChallengeError(Exception):
 # Web karşılıkları: static/js/crypto.js::groupKeySigData ve
 # static/js/ws.js::decideGroupKey — kurallar birebir aynı kalmalı (testler karşılaştırır).
 
+# Sunucunun delivery_ack ret durumları → kullanıcıya gösterilecek metin
+DELIVERY_PROBLEMS = {
+    "rejected_unknown_recipient": "'{r}' sunucuda kayıtlı değil; mesaj gönderilemedi.",
+    "rejected_queue_full": "'{r}' için bekleyen mesaj sınırı dolu; mesaj gönderilemedi. "
+                           "Alıcı bağlanınca tekrar deneyin.",
+}
+
 GROUP_KEY_ACCEPT = "accept"
 GROUP_KEY_REJECT = "reject"
 
@@ -318,6 +325,9 @@ class WsClientMixin:
                                 print(f"[WS] Sunucu hatasi: {code} — {data.get('message', '')}")
                                 if code == "payload_too_large":
                                     self.log_status("Mesaj çok büyük olduğu için gönderilemedi!")
+                                elif code == "rate_limited":
+                                    self.log_status("Çok hızlı gönderiyorsunuz; son mesaj sunucuda "
+                                                    "reddedildi. Birkaç saniye sonra tekrar deneyin.")
                                 else:
                                     self.log_status(f"Sunucu mesajı reddetti: {data.get('message', code)}")
 
@@ -330,6 +340,8 @@ class WsClientMixin:
                                     self.log_status(f"'{r}' adlisina iletildi.")
                                 elif s == "stored_offline":
                                     self.log_status(f"'{r}' cevrimdisi. Mesaj saklandı.")
+                                elif s in DELIVERY_PROBLEMS:
+                                    self.log_status(DELIVERY_PROBLEMS[s].format(r=r))
 
                             elif t == "read_receipt":
                                 sender = data.get("sender", "?")
@@ -476,7 +488,12 @@ class WsClientMixin:
                                 self.log_status("Message delivered via REST.")
                         else:
                             print(f"[REST] HATA: Fallback basarisiz ({r.status_code}): {r.text}")
-                            if t == "message":
+                            rec = msg_dict.get("recipient", "")
+                            if r.status_code == 404 and t in ("message", "file_message"):
+                                self.log_status(DELIVERY_PROBLEMS["rejected_unknown_recipient"].format(r=rec))
+                            elif r.status_code == 429:
+                                self.log_status(DELIVERY_PROBLEMS["rejected_queue_full"].format(r=rec))
+                            elif t == "message":
                                 self.log_status("Message could not be delivered!")
                     except Exception as ex:
                         print(f"[REST] HATA: Fallback baglanti hatasi: {ex}")

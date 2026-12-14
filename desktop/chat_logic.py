@@ -24,6 +24,7 @@ from desktop.net_config import _guess_file_type
 from desktop.notify import play_notification
 from desktop import settings_store
 from desktop import voice
+from desktop.log_util import log
 
 # English month names for date separator labels
 _EN_MONTHS = ["January", "February", "March", "April", "May", "June",
@@ -427,8 +428,9 @@ class ChatLogicMixin:
             if sz > 10 * 1024 * 1024:  # 10 MB limit
                 self.log_status("File too large! Max 10 MB.")
                 return
-        except:
-            pass
+        except OSError:
+            # Boyut okunamadı (örn. web/mobil seçicide yol yok); sunucu sınırı yine korur
+            log.debug("Dosya boyutu okunamadi: %s", getattr(f, "name", "?"), exc_info=True)
 
         file_type = _guess_file_type(f.name)
 

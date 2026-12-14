@@ -24,6 +24,7 @@ from crypto_utils import (
 )
 from desktop import net_config
 from desktop.theme import t
+from desktop.log_util import log
 
 
 class ServerUnreachable(Exception):
@@ -164,7 +165,9 @@ class RestClientMixin:
             resp = self.signed_get(f"/api/public_key/{recipient}", timeout=5)
             if resp.status_code == 200:
                 return pem_string_to_public_key(resp.json()["public_key"])
-        except: pass
+            log.warning("'%s' icin public key alinamadi (HTTP %s)", recipient, resp.status_code)
+        except Exception:
+            log.warning("'%s' icin public key alinamadi", recipient, exc_info=True)
         return None
 
     def sync_chat_settings(self):
@@ -188,7 +191,8 @@ class RestClientMixin:
                     if partner == self.state["recipient"]:
                         self.state["ephemeral"] = s["ephemeral"]
                         self._update_ephemeral_ui()
-        except: pass
+        except Exception:
+            log.warning("Sohbet ayarlari senkronize edilemedi", exc_info=True)
 
     def fetch_offline_messages(self):
         print(f"[REST] Sunucudan cevrimdisi mesajlar talep ediliyor ({self.state['username']})...")

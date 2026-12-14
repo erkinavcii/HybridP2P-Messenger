@@ -35,6 +35,7 @@ from desktop import call_quality
 from desktop import p2p_verify as pv
 from desktop.brand_loader import ChainLoader
 from desktop.voip_tracks import MicrophoneTrack, AudioPlayer, CameraTrack
+from desktop.log_util import log
 
 
 def _jpeg_data_url(img_bgr) -> str:
@@ -442,22 +443,22 @@ class CallScreenMixin:
         if self.state.get("local_audio_track"):
             try:
                 self.state["local_audio_track"].stop()
-            except Exception as e:
-                pass
+            except Exception:
+                log.debug("Yerel ses izi durdurulamadi", exc_info=True)
             self.state["local_audio_track"] = None
 
         if self.state.get("local_video_track"):
             try:
                 self.state["local_video_track"].stop()
-            except Exception as e:
-                pass
+            except Exception:
+                log.debug("Yerel video izi durdurulamadi", exc_info=True)
             self.state["local_video_track"] = None
 
         if self.state.get("audio_player"):
             try:
                 self.state["audio_player"].stop()
-            except Exception as e:
-                pass
+            except Exception:
+                log.debug("Ses oynatici durdurulamadi", exc_info=True)
             self.state["audio_player"] = None
 
         pc = self.state.get("active_pc")

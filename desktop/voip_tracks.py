@@ -16,6 +16,7 @@ import cv2
 import numpy as np
 from aiortc import MediaStreamTrack, VideoStreamTrack
 from av import VideoFrame
+from desktop.log_util import log
 
 
 class MicrophoneTrack(MediaStreamTrack):
@@ -35,8 +36,9 @@ class MicrophoneTrack(MediaStreamTrack):
                 print(f"[MicTrack] Status: {status}")
             try:
                 self.loop.call_soon_threadsafe(self.queue.put_nowait, indata.copy())
-            except Exception as e:
-                pass
+            except Exception:
+                # Döngü kapanırken beklenir; ses iş parçacığında olduğu için yalnızca DEBUG
+                log.debug("Mikrofon karesi kuyruga yazilamadi", exc_info=True)
 
         self.stream = sd.InputStream(
             samplerate=self.sample_rate,

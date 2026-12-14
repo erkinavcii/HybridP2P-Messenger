@@ -20,6 +20,7 @@ import time
 import av
 import numpy as np
 import sounddevice as sd
+from desktop.log_util import log
 
 SAMPLE_RATE = 48000
 FRAME = 960                  # 20 ms @ 48 kHz (Opus'un doğal çerçeve boyu)
@@ -199,7 +200,7 @@ class VoicePlayer:
         try:
             stream.abort()
         except Exception:
-            pass
+            log.debug("Ses akisi durdurulamadi", exc_info=True)
         self._finish()
 
 

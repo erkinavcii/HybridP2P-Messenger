@@ -63,6 +63,7 @@ import flet as ft
 import flet.canvas as cv
 
 from desktop.theme import C
+from desktop.log_util import log
 
 # Marka görselleri (assets_dir'e göreli; client.ASSETS_DIR)
 WINDOW_ICON = "brand/app.ico"
@@ -367,7 +368,7 @@ class ChainLoader(ft.Column):
             try:
                 self.start()
             except Exception:
-                pass
+                log.debug("Yukleme animasyonu baslatilamadi", exc_info=True)
 
     def will_unmount(self):
         self._mounted = False
@@ -440,7 +441,7 @@ class BusyOverlay:
         try:
             self.page.run_task(coro_fn, *args)
         except Exception:
-            pass
+            log.debug("Arayuz gorevi planlanamadi", exc_info=True)
 
     async def _ui_show(self, token, delay):
         if delay:

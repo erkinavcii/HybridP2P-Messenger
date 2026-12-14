@@ -35,7 +35,7 @@ Mimari ve teknik kararlar ile bilinen sorunlar `README.md`, `KNOWN_ISSUES.md` ve
 
 Uygulamanın E2EE ve Zero-Knowledge mimarisini korumak için aşağıdaki kurallar BAĞLAYICIDIR:
 - **Flet UI ve Thread Güvenliği:** Arka plandan tetiklenen UI güncellemeleri donmaları önlemek için mutlaka `run_on_ui` veya `page.run_task` ile sarmalanmalıdır. `client.py` üzerindeki mevcut asenkron handler'lar referanstır.
-- **Uçtan Uca Şifreleme (E2EE):** Tüm iletişim alıcının RSA public key'i üzerinden AES-256-GCM simetrik şifrelemesi ile korunur. Özel anahtarlar (`private_key`) asla diske şifresiz yazılmaz veya sunucuya iletilemez.
+- **Uçtan Uca Şifreleme (E2EE):** Tüm iletişim alıcının RSA public key'i üzerinden AES-256-GCM simetrik şifrelemesi ile korunur. Özel anahtarlar (`private_key`) asla diske şifresiz yazılmaz veya sunucuya iletilemez. *(Şimdilik istisna: masaüstü PEM'i, web istemcisine aktarılabilmesi için şifresiz tutuluyor; bkz. §5.4 ve KNOWN_ISSUES §15.2.)*
 - **IndexedDB Standartları:** Web tarayıcı istemcisinde (`static/index.html`) anahtar ve grup verileri `localStorage` yerine tarayıcı içi `IndexedDB` veritabasında saklanır.
 - **WebSocket ve REST API Fallback:** Canlı bağlantı için asenkron WebSocket iletişimi önceliklidir; bağlantı koptuğunda REST API (`/api/send_ws_fallback`) fallback moduna geçilmelidir.
 - **Pure P2P Arama:** Sunucusuz doğrudan cihazlar arası görüşmeler için zlib/deflate sıkıştırmalı Base64 SDP takası (`pack_sdp` / `unpack_sdp`) standardı uygulanır.
@@ -82,7 +82,7 @@ Uygulamanın E2EE ve Zero-Knowledge mimarisini korumak için aşağıdaki kurall
 ### 5.4. Eksik UX & Güvenlik Özellikleri
 - [ ] **Sunuculu mod kişileri için doğrulama:** güvenlik kodu/doğrulama durumu şu an yalnızca sunucusuz (P2P) kişilerde var.
 - [ ] **QR ile yüz yüze doğrulama:** güvenlik kodunu sesli okumak yerine QR ile karşılaştırma.
-- [ ] **Grup anahtarında kalan tekrar (replay) riski:** KNOWN_ISSUES §12.
+- [x] **Grup anahtarında kalan tekrar (replay) riski:** `gkd:v2` damgalı imza ile kapatıldı (2026-12-14, KNOWN_ISSUES §15).
 - [ ] **Özel Anahtar Şifreleme (Private Key Encryption):** Yerel cihazdaki private key'lerin kullanıcı şifresiyle şifrelenip PEM olarak diske yazılması. *(Geliştirme sürecinde anahtara kolay erişim için bilinçli olarak ertelendi; yayın öncesi ele alınacak.)*
 - [x] **Mesaj İmzalama (Digital Signature):** Birebir mesajlar masaüstü ve web'de RSA-PSS ile imzalanıyor, alıcı doğruluyor (ilk imzada güven + downgrade koruması). *(Açık karar: imzasız mesajı tamamen reddetmek — KNOWN_ISSUES §5.)*
 

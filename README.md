@@ -394,6 +394,21 @@ Each test session starts its own relay server on a free port with a throwaway da
 ### Message Size Limit
 A single WebSocket or REST-fallback message is capped at 256 KB (`HYBRIDP2P_MAX_WS_MESSAGE_SIZE`). Oversized or malformed frames are rejected with an `error` frame and the connection stays open; frames above twice the limit are cut off at the protocol level before being buffered. Files are not affected — they go through `/api/upload_file` with their own 10 MB limit.
 
+### Queue, Rate and Retention Limits
+The relay keeps undelivered data only for a bounded time and size. Every limit can be changed with an environment variable:
+
+| Variable | Default | What it limits |
+|---|---|---|
+| `HYBRIDP2P_QUEUE_MAX_PER_RECIPIENT` | 5000 | Offline queue entries waiting for one recipient |
+| `HYBRIDP2P_QUEUE_MAX_PER_SENDER` | 1000 | Entries one sender may have waiting for one recipient |
+| `HYBRIDP2P_OFFLINE_TTL_DAYS` | 30 | Days an undelivered queue entry is kept |
+| `HYBRIDP2P_FILE_TTL_DAYS` | 14 | Days an undownloaded file is kept |
+| `HYBRIDP2P_FILE_MAX_BYTES_PER_SENDER` | 200 MB | Undownloaded file data one sender may have on the server |
+| `HYBRIDP2P_CLEANUP_INTERVAL` | 3600 s | How often expired entries are deleted |
+| `HYBRIDP2P_WS_RATE` / `HYBRIDP2P_WS_BURST` | 20/s, 120 | WebSocket frames per connection (token bucket) |
+
+Messages to an unregistered user are refused (`rejected_unknown_recipient`, REST 404); a full queue gives `rejected_queue_full` (REST 429); a flooding connection gets an `error` frame with code `rate_limited` and stays open. A signed REST request is accepted only once inside its 5-minute window. The SQLite database runs in WAL mode.
+
 ### 6. Hosting Your Own E2EE Server (LAN & Internet Access)
 
 **For a real deployment, see [DEPLOY.md](DEPLOY.md)**: one `docker compose up` gives you the relay, the web client and automatic HTTPS (Caddy). Two TLS modes, chosen with a single line in `.env`:

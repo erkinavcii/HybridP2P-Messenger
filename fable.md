@@ -106,7 +106,7 @@ Aynı dosyada `item.partner` ve grup mesajındaki `m.sender` de kaçışlanmıyo
 | `client.py` tek dev dosya | ✅ `desktop/` paketine bölündü |
 | Test kapsamı zayıf | ✅ 250 test; ancak K1–K4 gibi "kötü niyetli sunucu / kötü niyetli kişi" senaryoları test edilmiyor |
 | TLS zorunlu varsayım | ✅ Dağıtım dosyaları ve parmak izi sabitleme var; Docker'da hiç çalıştırılmadı (KNOWN_ISSUES §8) |
-| Tekrar oynatma (replay) | ❌ Açık (S5) |
+| Tekrar oynatma (replay) | ✅ Yapıldı (2026-12-14) — imzalı REST isteği ikinci kez kabul edilmiyor (S5); grup anahtarı `gkd:v2` ile damgalı (KNOWN_ISSUES §15) |
 | Özel anahtar diskte şifresiz | ⏸ Bilerek ertelendi; yayından önce şart |
 | Forward secrecy | ⏸ Bilerek ertelendi |
 | Meta veri sunucuya açık | ❌ Açık; mimari gereği kısmen kaçınılmaz, README'de açık yazılmalı |
@@ -129,7 +129,7 @@ Aynı dosyada `item.partner` ve grup mesajındaki `m.sender` de kaçışlanmıyo
 - Kalite kuralı üç yerde kopya (Python, `quality.js`, sayfa içi). Test eşitliği koruyor ama sayfa içi kopya derleme adımıyla üretilebilir.
 
 **Depo düzeni**
-- CI yok: her push'ta `pytest` ve Android derlemesi çalıştıran bir GitHub Actions iş akışı, testlerin değerini katlar.
+- ✅ CI eklendi: her push'ta `pytest` (Ubuntu ve Windows) çalışıyor. Android derlemesi henüz CI'da yok.
 - Kökteki `test_features.py` ve `test_integration.py` eski, elle çalıştırılan betikler; `pytest` bunları görmüyor. Taşı ya da sil.
 - Belgeler dağınık ve çakışıyor: `futures.md`, `futuresplanning.md` (848 satır), `progress.md`, `KNOWN_ISSUES.md`, `AGENTS.md`. Yol haritası tek dosyada toplanmalı.
 - Bağımlılıklar yalnızca alt sınırla (`>=`) tanımlı; PyAV sürüm değişikliği arama medyasını aylarca bozmuştu. Kilit dosyası (ör. `pip-compile`) ekle.
@@ -175,12 +175,29 @@ Aynı dosyada `item.partner` ve grup mesajındaki `m.sender` de kaçışlanmıyo
 
 Düzeltmeler sırasında ortaya çıkan ya da bilerek açık bırakılan işler. Ayrıntı: KNOWN_ISSUES.md §12.
 
-- **K2 tekrar oynatma:** Grup anahtarı paketinin imzalı metninde zaman damgası ya da nonce yok; kötü niyetli bir sunucu aynı göndericinin eski ama geçerli imzalı bir paketini yeniden oynatıp bir üyeyi eski anahtara döndürebilir.
+- ✅ **K2 tekrar oynatma:** `gkd:v2` imzası anahtar damgasını (`key_ts`) içeriyor; alıcı eski ya da damgasız pakete dönmüyor (2026-12-14, KNOWN_ISSUES §15).
 - **K2 üyelik ve yetki:** Alıcılar kendi üye listesini tutmuyor (çıkarılmış üyenin geçerli imzalı paketi dürüst olmayan bir sunucudan geçebilir); her üye anahtarı yenileyebiliyor, "yalnızca kurucu" kuralı açık bir karar.
-- **Dosya mesajları imzasız:** K3 yalnızca dosya adını düzeltti; sunucu hâlâ bir kişi adına dosya uydurabilir. Tek görünümlük dosya penceresi de hâlâ "Downloads folder" diyor (gerçek klasör `Downloads/HybridP2P`).
+- ✅ **Dosya mesajları imzalı** (`file:v1:`, `12217a8`); tek görünümlük dosya penceresi doğru klasörü gösteriyor.
 - **İmza öneki:** Birebir (`gönderen:alıcı:paket`) ve grup (`gönderen:grup_id:paket`) imzalarında bağlam öneki yok; K1 yalnızca UUID kuralıyla kapatıldı. Önek için eski istemcilerle geçiş dönemi gerekir.
-- **`'unsafe-inline'`:** Web CSP'sinde `script-src` içinde duruyor, çünkü satır içi `onclick` işleyicileri duruyor. Ayrıca K4 gerçek tarayıcıda denenmedi.
+- ✅ **`'unsafe-inline'` kaldırıldı** (2026-12-14): satır içi `onclick` yerine `data-*` ve olay devri. K4 ve CSP değişikliği hâlâ gerçek tarayıcıda denenmedi.
 - **Eski istemci uyumu (K2):** Eski istemcilerin imzasız anahtar yenilemeleri artık reddediliyor; yeni istemci eski sunucuya bağlıyken de imza alanı kaybolduğu için yenilemeler reddedilir.
+
+
+## Sağlamlaştırma durumu (2026-12-14, dal `fix/review-hardening`)
+
+| Madde | Durum |
+|---|---|
+| S3 | ✅ REST çekme yalnızca okunan kimlikleri siliyor |
+| S4 | ✅ Kayıtlı olmayan alıcı reddediliyor (404 / `rejected_unknown_recipient`), alıcı ve gönderen başına kuyruk sınırı (429 / `rejected_queue_full`), kayıt ve dosya süre sonu, gönderen başına dosya boyutu sınırı, WebSocket hız sınırı (`rate_limited`) |
+| S5 | ✅ İmza tekrar kaydı (5 dakikalık pencere, sunucu belleğinde) |
+| S7 | ◐ Grup kimliği biçimi ve üyelerin kayıtlı olması denetleniyor. Her üyenin ekleyebilmesi ve yenileyebilmesi bilerek korundu; kurucu kuralı açık karar |
+| S8 | ✅ WAL + `busy_timeout` (bağlantı hâlâ istek başına) |
+| M2 | ✅ `group_` öneki kullanıcı adlarında yasak |
+| M3 | ✅ Sohbet ekranından kart içe aktarma kayıtlı anahtarı ezmiyor, uyarı veriyor |
+| M5 | ✅ Sohbet içi sıra yerel kayıt sırasıyla; sohbet listesi hâlâ son mesaj saatine göre |
+| M6 | ✅ Sessiz `except` blokları `desktop/log_util.py` ile günlüğe yazıyor |
+
+Bilerek açık: masaüstü özel anahtarının şifrelenmesi (web içe aktarma uyumu nedeniyle) ve yarım kalan özellikler (DHT, kısa kod, sunuculu mod güvenlik kodu, QR doğrulama, forward secrecy, çoklu cihaz, bildirim, yedekleme, Android yayın anahtarı/R8, ön plan hizmeti).
 
 ---
 

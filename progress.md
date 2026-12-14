@@ -1,7 +1,7 @@
 # 🔐 HybridP2P Messenger — Proje İlerleme Takibi
 
-> **Son Güncelleme:** 2026-06-08  
-> **Durum:** Faz 1 ve Faz 2 Tamamlandı ✅ — Faz 3 (Yol Haritası) Beklemede 🔄
+> **Son Güncelleme:** 2026-12-14  
+> **Durum:** Faz 1 ve Faz 2 Tamamlandı ✅ — Sunucu sağlamlaştırması yapıldı (KNOWN_ISSUES §15) — Faz 3 (Yol Haritası) Beklemede 🔄
 
 ---
 
@@ -103,7 +103,7 @@
 
 ### 🔐 Güvenlik İyileştirmeleri
 - [ ] **Signal Protokolü (Double Ratchet)**: Her mesajda yeni anahtar türetme → tam Forward Secrecy. Bir anahtar ele geçirilse bile geçmiş/gelecek mesajlar korunur *(karmaşıklık nedeniyle bilinçli olarak ertelendi; yapılıp yapılmayacağı tartışılacak)*
-- [ ] **Anahtar Doğrulama (Key Verification)**: QR kod veya güvenlik numarası ile karşı tarafın anahtarını yüz yüze doğrulama (MITM koruması) *(kısmen: parmak izi rehberde (masaüstü + web) ve kişi kartlarında görünür; QR / güvenlik numarası akışı yok)*
+- [ ] **Anahtar Doğrulama (Key Verification)**: QR kod veya güvenlik numarası ile karşı tarafın anahtarını yüz yüze doğrulama (MITM koruması) *(kısmen: parmak izi rehberde (masaüstü + web) ve kişi kartlarında görünür; güvenlik kodu sunucusuz (P2P) kişilerde var; sunuculu mod kişileri ve QR akışı yok)*
 - [x] **Private Key Şifreleme**: Yerel private key'i kullanıcı parolası ile AES şifreleme (cihaz çalınsa bile anahtar güvende) (IndexedDB + Parola korumalı E2EE yedek) ✅
 - [x] **Mesaj İmzalama (Digital Signature)**: Birebir mesajlara RSA-PSS imza + alıcı bağlama + ilk-imzada-güven (downgrade koruması); hem WebSocket hem çevrimdışı yolda doğrulanıyor (masaüstü + web) ✅ *(zorunlu doğrulama ayrı karar — bkz. KNOWN_ISSUES.md §5)*
 - [x] **Güvenlik İncelemesi K1–K4 (2026-11-13)**: giriş challenge'ı biçim kontrolü, imzalı + üyelik kontrollü grup anahtarı dağıtımı, gelen dosya adı temizleme, web XSS düzeltmeleri ✅ *(kalan işler: KNOWN_ISSUES.md §12)*
@@ -125,7 +125,8 @@
 - [ ] **Yedekleme/Geri Yukleme**: Sifreli mesaj gecmisini disa aktarma ve geri yukleme
 - [ ] **PostgreSQL Gecisi**: Uretim ortami icin SQLite yerine PostgreSQL (sunucu tarafi)
 - [ ] **Redis Pub/Sub**: Cok sunuculu dagitik mimari icin mesaj kuyrugu
-- [ ] **Mesaj TTL (Time-to-Live)**: Teslim edilmemis mesajlarin belirli sure sonra otomatik silinmesi
+- [x] **Mesaj TTL (Time-to-Live)**: Teslim edilmemis mesajlarin belirli sure sonra otomatik silinmesi *(varsayılan 30 gün, dosyalar 14 gün; `HYBRIDP2P_OFFLINE_TTL_DAYS`, `HYBRIDP2P_FILE_TTL_DAYS`)*
+- [x] **Sunucu sağlamlaştırması**: kuyruk sınırları, bilinmeyen alıcı reddi, WebSocket hız sınırı, imza tekrar koruması, WAL, grup anahtarı `gkd:v2` *(2026-12-14)*
 
 ### 🎨 Arayüz ve UX İyileştirmeleri
 - [x] **Çoklu Sohbet Sekmesi**: Birden fazla kişiyle eş zamanlı sohbet (WhatsApp tarzı Inbox / Sohbet Listesi) ✅

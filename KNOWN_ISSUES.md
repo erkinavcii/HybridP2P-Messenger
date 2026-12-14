@@ -305,27 +305,27 @@ Her 2 sn'de kayıp ve RTT okunur (`desktop/call_quality.py`, `static/js/quality.
 - Yeni bir istemci **eski bir sunucuya** bağlıysa, eski sunucu imza alanını düşürdüğü için yenilemeler orada da reddedilir. Sunucu da güncellenmeli.
 
 **Hâlâ açık / karar bekleyen:**
-- Her üye anahtarı yenileyebiliyor; "yalnızca kurucu" kuralı yok. Açık karar.
-- İmzalı metinde zaman damgası ya da nonce yok: kötü niyetli bir sunucu aynı göndericinin eski ama geçerli imzalı bir anahtar paketini yeniden oynatıp bir üyeyi eski anahtara döndürebilir.
-- Alıcılar kendi üye listesini tutmuyor; gruptan çıkarılmış birinin geçerli imzalı paketini dürüst olmayan bir sunucu geçirebilir.
+- Her üye anahtarı yenileyebiliyor ve her üye gruba kişi ekleyebiliyor; "yalnızca kurucu" kuralı yok. Testlerde de bu davranış korunuyor; açık ürün kararı.
+- ✅ Çözüldü (2026-12-14, §15): tekrar oynatma. `gkd:v2` imzası anahtarın sürüm damgasını (`key_ts`) içeriyor; alıcı yalnızca daha yeni damgalı anahtarı kabul ediyor.
+- Alıcılar kendi üye listesini tutmuyor; gruptan çıkarılmış birinin (çıkarılmadan önce ürettiği) daha yeni damgalı geçerli paketini dürüst olmayan bir sunucu geçirebilir.
 
 ### 12.3 — K3: Gelen dosya adı ile klasör dışına yazma (`b11b4fd`)
 **Sorun:** Masaüstü, gelen dosyayı `Downloads/<original_name>` olarak, adı temizlemeden yazıyordu. Üst klasöre çıkan bir ad dosyayı klasörün dışına yazdırabilir, aynı adlı dosyanın üzerine de sessizce yazılırdı.
 
 **Değişen:** `desktop/bubbles.py` içindeki `save_received_file`, `p2p_files.safe_filename` ve `unique_path` kullanıyor; dosyalar `Downloads/HybridP2P` altına yazılıyor, çakışmada yeni ad veriliyor.
 
-**Hâlâ açık:**
-- Tek görünümlük dosya penceresinin metni hâlâ "Downloads folder" diyor; gerçek klasör `Downloads/HybridP2P`.
-- Dosya mesajları imzasız: sunucu, alıcının açık anahtarıyla şifreleyip bir kişi adına dosya gönderebilir. İmza (dosya kimliği + ad + şifreli verinin özeti) eklenmeli.
+**Durum (2026-12-14):**
+- ✅ Tek görünümlük dosya penceresi doğru klasörü (`Downloads/HybridP2P`) gösteriyor.
+- ✅ Dosya mesajları `file:v1:` önekiyle imzalanıyor (`12217a8`); alıcı imzayı doğruluyor.
 
 ### 12.4 — K4: Web istemcisinde XSS (`da9a079`, `a420c3d`)
 **Sorun:** Gelen kutusu önizlemesi, arama sonuçları ve resim dosyası uzantısı kaçışlanmadan HTML'e basılıyordu; ayrıca kullanıcı adları satır içi `onclick` metinlerine yazılıyordu.
 
 **Değişen:** `static/js/ui.js`'te önizleme, partner ve gönderen adı kaçışlanıyor; resim türü sabit listeden seçiliyor (`static/js/safe.js` içindeki `imageMime`); `appendSystemMessage` `textContent` kullanıyor; kullanıcı adı alan beş satır içi `onclick` `jsArg()` ile sarıldı; CSP'de `connect-src` `'self' ws: wss:` ile sınırlandı.
 
-**Hâlâ açık:**
-- `script-src` içinde `'unsafe-inline'` duruyor, çünkü satır içi `onclick` işleyicileri hâlâ var. Onları `addEventListener`'a taşıyıp `'unsafe-inline'`'ı kaldırmak gerekiyor.
-- Gerçek tarayıcıda denenmedi; yalnızca Node testleri ve statik kontroller var.
+**Durum (2026-12-14):**
+- ✅ `script-src`'den `'unsafe-inline'` kaldırıldı (§15): mesaj balonu düğmeleri `data-*` + olay devri kullanıyor, tema betiği `static/js/theme-boot.js` dosyasında.
+- Gerçek tarayıcıda hâlâ denenmedi; yalnızca Node testleri ve statik kontroller var.
 
 ---
 
@@ -371,3 +371,33 @@ Commit'ler: `257de96`, `b10dc87` (P1), `7dddc5c`, `a53bdd8` (L1), `57b964c` (P3)
 - Gerçek telefonda test yapılmadı.
 - RSA anahtar üretimi sırasında (GIL) yükleyici animasyonu yaklaşık 0,3-1 sn donuyor.
 - Masaüstü giriş ekranındaki "sunucuya ulaşılamadı" hatası (`fix` commit'i) yalnızca birim testleriyle doğrulandı; pencerede görsel kontrol yapılamadı.
+
+---
+
+## 15. Sağlamlaştırma: sunucu sınırları, tekrar oynatma, CSP (2026-12-14)
+
+Kaynak: `fable.md` bulguları. Dal `fix/review-hardening`.
+
+### 15.1 — Ne değişti
+- **Çevrimdışı kuyruk (S4):** Tüm yazmalar `server/offline_queue.py` üzerinden. Kayıtlı olmayan alıcıya kuyruk açılmaz; alıcı ve gönderen başına kayıt sınırı var; kayıtlar ve indirilmeyen dosyalar süre sonunda silinir (saatlik temizlik). Gönderen başına bekleyen dosya boyutu sınırı. Ayarlar README "Queue, Rate and Retention Limits".
+- **Yeni ret durumları:** `delivery_ack.status` artık `rejected_unknown_recipient` ve `rejected_queue_full` olabilir (REST: 404 / 429). Eski istemciler bilinmeyen durumu yalnızca yok sayar; masaüstü ve web uyarı gösterir.
+- **S3:** `fetch_messages` yalnızca okuduğu satırları siler.
+- **S5:** İmzalı REST isteği, 5 dakikalık pencere içinde ikinci kez kabul edilmez (sunucu belleğinde imza özeti kaydı; sunucu yeniden başlarsa kayıt sıfırlanır).
+- **WebSocket hız sınırı:** bağlantı başına token bucket; aşınca `error` / `rate_limited`, bağlantı açık kalır.
+- **S8:** SQLite WAL + `busy_timeout`.
+- **M2:** `group_` ile başlayan kullanıcı adı kaydedilemez; grup kimliği `group_` ile başlamalı; grup oluştururken kayıtlı olmayan üye reddedilir.
+- **Grup anahtarı tekrar oynatma (§12.2):** `gkd:v2:{gönderen}:{alıcı}:{grup}:{key_ts}:{paket}`. Alıcı damgayı saklar; yalnızca geçerli imzalı ve daha yeni damgalı anahtarı kabul eder, damgalı anahtardan v1'e düşürmeyi reddeder. Yerelde üretilen anahtar `max(şimdi, önceki + 1)` ile damgalanır. Damgasız (eski istemci) paketler eski kurallarla işlenir.
+- **Web CSP:** `script-src 'self'`, `object-src 'none'`, `base-uri 'self'`.
+- **Masaüstü:** sohbet sırası yerel kayıt sırasıyla (M5); kart içe aktarma kayıtlı anahtarı ezmez (M3); sessiz `except: pass` blokları `desktop/log_util.py` ile günlüğe yazar (M6, seviye `HYBRIDP2P_LOG`).
+
+### 15.2 — Bilerek açık bırakılanlar
+- **Masaüstü özel anahtarı diskte şifresiz.** Masaüstü PEM'i web istemcisine aktarılabiliyor; WebCrypto `importKey("pkcs8")` şifreli PKCS#8'i açamadığı için şifreleme ertelendi. Yayından önce, web tarafında parolayı JS'te çözen bir içe aktarma ile birlikte yapılmalı.
+- **Yarım kalan özellikler:** DHT buluşması, kısa yeniden bağlanma kodu, sunuculu mod kişileri için güvenlik kodu, QR ile yüz yüze doğrulama, forward secrecy, çoklu cihaz, işletim sistemi bildirimleri, yedekleme, Android yayın anahtarı/R8, ön plan hizmeti.
+- **Grup yetkisi:** her üye ekleyebiliyor ve yenileyebiliyor (§12.2); istemciler üye listesi tutmuyor.
+- **`serverless.html`** tek dosyalık çevrimdışı sayfa olduğu için satır içi betik kullanmaya devam ediyor (`connect-src 'none'`).
+- Sohbet listesinin sıralaması hâlâ son mesajın zaman damgasına göre (M5 yalnızca sohbet içi sırayı düzeltti).
+
+### 15.3 — Doğrulanmamış
+- Web CSP değişikliği gerçek tarayıcıda denenmedi (bulut ortamında tarayıcı kurulamadı); statik testler satır içi betik ve olay özniteliği kalmadığını denetliyor.
+- Hız ve kuyruk sınırlarının varsayılanları gerçek kullanımla ayarlanmadı.
+

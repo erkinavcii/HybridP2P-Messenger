@@ -245,3 +245,67 @@ def test_call_disconnect_notifies_partner_and_clears_busy_s2(make_user):
     run(scenario())
 
 
+
+
+def test_messages_ordered_by_arrival_not_sender_clock_m5(isolated_keys_dir):
+    store = MessageStore("m5_alice")
+    store.save_message("m5_bob", "m5_alice", "first", True, timestamp="2026-11-20T12:00:00+00:00")
+    # saati 1 yıl ileride olan cihaz
+    store.save_message("m5_bob", "m5_bob", "skewed", False, timestamp="2027-11-20T12:00:00+00:00")
+    store.save_message("m5_bob", "m5_alice", "third", True, timestamp="2026-11-20T12:01:00+00:00")
+    assert [m["content"] for m in store.get_messages("m5_bob")] == ["first", "skewed", "third"]
+
+
+def test_public_key_failure_is_logged_m6(caplog):
+    """Eskiden `except: pass` ile yutuluyordu; artık uyarı günlüğe düşer."""
+    import logging
+    from desktop.log_util import log
+    from desktop.rest_client import RestClientMixin
+
+    class _App(RestClientMixin):
+        state = {"username": "m6"}
+
+        def signed_get(self, *a, **k):
+            raise ConnectionError("sunucu yok")
+
+    log.propagate = True
+    try:
+        with caplog.at_level(logging.WARNING, logger="hybridp2p"):
+            assert _App().fetch_recipient_pub_key("bob") is None
+    finally:
+        log.propagate = False
+    assert any("public key" in r.getMessage() for r in caplog.records)
+
+
+def test_contact_card_import_does_not_overwrite_key_m3(isolated_keys_dir, keypair_pool):
+    """Sunucu modu sohbet ekranında kart içe aktarma, kayıtlı anahtarı sessizce değiştirmemeli."""
+    import json as _json
+    from types import SimpleNamespace
+    from crypto_utils import get_public_key_fingerprint, public_key_to_pem_string
+    from desktop.chat_screen import ChatScreenMixin
+
+    old_pub, new_pub = keypair_pool[0][1], keypair_pool[1][1]
+    store = MessageStore("m3_alice")
+    store.save_contact("m3_bob", public_key_to_pem_string(old_pub), get_public_key_fingerprint(old_pub))
+
+    class _App(ChatScreenMixin):
+        def __init__(self):
+            self.state = {"username": "m3_alice", "store": store}
+            self.logs = []
+            self.recipient_field = SimpleNamespace(value=_json.dumps({
+                "username": "m3_bob", "public_key": public_key_to_pem_string(new_pub)}))
+
+        def log_status(self, msg):
+            self.logs.append(msg)
+
+    app = _App()
+    app.on_connect_recipient(None)
+    assert store.get_contact("m3_bob")["fingerprint"] == get_public_key_fingerprint(old_pub)
+    assert app.logs and "m3_bob" in app.logs[-1]
+
+    # Parmak izi tutmayan (değiştirilmiş) kart da reddedilir
+    app.recipient_field.value = _json.dumps({"username": "m3_carol",
+                                             "public_key": public_key_to_pem_string(new_pub),
+                                             "fingerprint": "AA:BB"})
+    app.on_connect_recipient(None)
+    assert store.get_contact("m3_carol") is None

@@ -368,6 +368,8 @@ class MessageStore:
         """
         Belirli bir partnerle olan mesaj geçmişini döndürür.
         En son `limit` mesajı en eskiden en yeniye sıralı döndürür (M1).
+        Sıra yerel kayıt sırasıdır (id), gönderenin saati değil (M5): saati yanlış
+        bir cihazın mesajı sohbetin başına/sonuna kaçmaz; saat yalnızca gösterilir.
         """
         cid = self._chat_id(partner)
         conn = sqlite3.connect(self.db_path)
@@ -381,10 +383,10 @@ class MessageStore:
                               msg_uid, edited, preview
                        FROM messages
                        WHERE chat_id = ?
-                       ORDER BY timestamp DESC, id DESC
+                       ORDER BY id DESC
                        LIMIT ?
                    )
-                   ORDER BY timestamp ASC, id ASC""",
+                   ORDER BY id ASC""",
                 (cid, limit)
             ).fetchall()
             return [dict(r) for r in rows]
@@ -440,7 +442,7 @@ class MessageStore:
                    FROM messages m
                    JOIN chats c ON m.chat_id = c.chat_id
                    WHERE m.content LIKE ? AND m.msg_type NOT IN ('system', 'file', 'voice', 'deleted')
-                   ORDER BY m.timestamp DESC
+                   ORDER BY m.id DESC
                    LIMIT 50""",
                 (f"%{query}%",)
             ).fetchall()

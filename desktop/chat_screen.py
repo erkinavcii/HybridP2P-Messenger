@@ -442,17 +442,23 @@ class ChatScreenMixin:
                 self.log_status("You cannot add your own contact card!")
                 return
 
-            pub_key_pem = imported_card["public_key"]
+            # Sunucusuz ekrandaki içe aktarmayla aynı kurallar (M3): kart doğrulanır ve
+            # kayıtlı kişinin anahtarı kartla SESSİZCE değiştirilmez.
+            from desktop.serverless_screen import parse_contact_card
             try:
-                pub_key = pem_string_to_public_key(pub_key_pem)
-                fingerprint = get_public_key_fingerprint(pub_key)
-                self.state["store"].save_contact(recipient, pub_key_pem, fingerprint)
-                self.log_status(f"'{recipient}' kimlik karti basariyla import edildi!")
-                self.recipient_field.value = recipient
-                recipient_input = recipient
-            except Exception as ex:
+                recipient, pub_key_pem, fingerprint = parse_contact_card(
+                    recipient_input, self.state["username"])
+            except ValueError as ex:
                 self.log_status(f"Kimlik karti yukleme hatasi: {ex}")
                 return
+            existing = self.state["store"].get_contact(recipient)
+            if existing and existing.get("fingerprint") != fingerprint:
+                self.log_status(t("contact_key_differs", user=recipient))
+                return
+            self.state["store"].save_contact(recipient, pub_key_pem, fingerprint)
+            self.log_status(f"'{recipient}' kimlik karti basariyla import edildi!")
+            self.recipient_field.value = recipient
+            recipient_input = recipient
         else:
             recipient = recipient_input.lower()
             if recipient == self.state["username"]:

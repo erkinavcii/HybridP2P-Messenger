@@ -21,7 +21,8 @@ export function imageMime(fileName) {
     return Object.prototype.hasOwnProperty.call(IMAGE_MIME, ext) ? IMAGE_MIME[ext] : "image/png";
 }
 
-// onclick="fn(${jsArg(x)})" için: JS dize sabiti (JSON) + HTML kaçışı
+// HTML özniteliğine gömülecek JS dize sabiti (JSON) + HTML kaçışı. Arayüz artık
+// satır içi olay özniteliği kullanmıyor (CSP); fonksiyon geriye dönük olarak duruyor.
 export function jsArg(value) {
     return escapeHtml(JSON.stringify(String(value ?? "")));
 }

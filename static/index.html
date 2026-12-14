@@ -7,7 +7,9 @@
     <meta http-equiv="Content-Security-Policy"
           content="default-src 'self';
                    connect-src 'self' ws: wss:;
-                   script-src 'self' 'unsafe-inline';
+                   script-src 'self';
+                   object-src 'none';
+                   base-uri 'self';
                    style-src 'self' 'unsafe-inline' https://fonts.googleapis.com;
                    font-src 'self' https://fonts.gstatic.com;
                    media-src 'self' blob:;
@@ -21,12 +23,7 @@
     <meta name="theme-color" content="#2563eb">
     <link rel="icon" type="image/png" href="./icons/icon-192.png">
     <link rel="apple-touch-icon" href="./icons/icon-192.png">
-    <script>
-        try {
-            var p = JSON.parse(localStorage.getItem("hybridp2p_prefs") || "{}");
-            document.documentElement.dataset.theme = p.theme === "light" ? "light" : "dark";
-        } catch (e) { document.documentElement.dataset.theme = "dark"; }
-    </script>
+    <script src="./js/theme-boot.js"></script>
 </head>
 <body>
 

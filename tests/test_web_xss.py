@@ -64,3 +64,36 @@ def test_append_system_message_uses_text_content():
     body = body[:body.index("\n}\n")]
     assert "innerHTML" not in body
     assert "textContent" in body
+
+
+def test_csp_forbids_inline_scripts():
+    """Satır içi betik/olay özniteliği yok; CSP script-src 'unsafe-inline' içermez."""
+    html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+    csp = re.search(r'http-equiv="Content-Security-Policy"\s+content="([^"]+)"', html).group(1)
+    script_src = re.search(r"script-src([^;]*);", csp).group(1)
+    assert "'unsafe-inline'" not in script_src and "'unsafe-eval'" not in script_src
+    assert "object-src 'none'" in csp
+    assert not re.search(r"<script(?![^>]*\bsrc=)[^>]*>", html), "satır içi <script> kaldı"
+    js_dir = ROOT / "static" / "js"
+    for path in [ROOT / "static" / "index.html", *js_dir.glob("*.js")]:
+        src = path.read_text(encoding="utf-8")
+        assert not re.search(r"\son[a-z]+=\"", src), f"satır içi olay özniteliği: {path.name}"
+
+
+def test_message_buttons_use_data_attributes_not_code():
+    assert "onclick=" not in UI
+    assert 'data-partner="${escapeHtml(state.recipient)}"' in UI
+    assert 'document.addEventListener("click"' in UI
+    sw = (ROOT / "static" / "sw.js").read_text(encoding="utf-8")
+    assert "/js/theme-boot.js" in sw
+
+
+def test_delivery_problem_texts_cover_server_statuses():
+    ws = (ROOT / "static" / "js" / "ws.js").read_text(encoding="utf-8")
+    for status in ("rejected_unknown_recipient", "rejected_queue_full", "rate_limited",
+                   "payload_too_large"):
+        assert f'case "{status}"' in ws
+    handler = ws[ws.index('data.type === "delivery_ack"'):]
+    assert "showDeliveryProblem(data.status, data.recipient)" in handler[:400]
+    from desktop.ws_client import DELIVERY_PROBLEMS
+    assert set(DELIVERY_PROBLEMS) == {"rejected_unknown_recipient", "rejected_queue_full"}

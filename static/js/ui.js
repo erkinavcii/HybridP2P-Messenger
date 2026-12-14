@@ -1,7 +1,7 @@
 // static/js/ui.js
 
 import { state, API_URL } from './state.js';
-import { escapeHtml, imageMime, jsArg } from './safe.js';
+import { escapeHtml, imageMime } from './safe.js';
 export { escapeHtml };
 import {
     arrayBufferToBase64,
@@ -551,13 +551,13 @@ export function renderMessages() {
                     actionBtnHtml = `<span style="font-size: 11px; color: var(--text-muted);">Opened</span>`;
                 } else {
                     actionBtnHtml = `
-                        <button class="action-icon-btn" onclick="downloadAndDecryptFile(${jsArg(state.recipient)}, ${idx})" style="color: var(--danger);" title="View Once file">
+                        <button class="action-icon-btn" data-action="download" data-partner="${escapeHtml(state.recipient)}" data-idx="${idx}" style="color: var(--danger);" title="View Once file">
                             👁️
                         </button>`;
                 }
             } else {
                 actionBtnHtml = `
-                    <button class="action-icon-btn" onclick="downloadAndDecryptFile(${jsArg(state.recipient)}, ${idx})" style="color: var(--accent-hover);" title="Download & Decrypt">
+                    <button class="action-icon-btn" data-action="download" data-partner="${escapeHtml(state.recipient)}" data-idx="${idx}" style="color: var(--accent-hover);" title="Download & Decrypt">
                         📥
                     </button>`;
             }
@@ -594,7 +594,7 @@ export function renderMessages() {
                 textNodeHtml = `<span class="view-once-placeholder" style="color:var(--text-muted); cursor:default;">👁 Opened view-once message</span>`;
             } else {
                 textNodeHtml = `
-                    <div class="view-once-placeholder" onclick="openViewOnceMessage(this, ${jsArg(state.recipient)}, ${idx})">
+                    <div class="view-once-placeholder" data-action="view-once" data-partner="${escapeHtml(state.recipient)}" data-idx="${idx}">
                         🛡️ <span>View Once Message (Tap to decrypt)</span>
                     </div>
                 `;
@@ -618,7 +618,7 @@ export function renderMessages() {
                     ${m.edited && !m.deleted ? `<span class="msg-edited">edited</span>` : ""}
                     <span class="msg-time">${formatTime(m.timestamp)}</span>
                     ${isMe ? `<span class="msg-status-tick ${m.read ? 'read' : ''}">${m.read ? '✓✓' : '✓'}</span>` : ""}
-                    ${actionable ? `<button class="msg-actions-btn" title="Edit / delete" onclick="openMessageActions(${idx})">⋮</button>` : ""}
+                    ${actionable ? `<button class="msg-actions-btn" title="Edit / delete" data-action="msg-actions" data-idx="${idx}">⋮</button>` : ""}
                 </div>
             </div>
         `;
@@ -875,12 +875,12 @@ export async function downloadAndDecryptFile(partner, msgIndex) {
         if (fileAction) {
             if (m.view_once) {
                 fileAction.innerHTML = `
-                    <button class="action-icon-btn" onclick="downloadAndDecryptFile(${jsArg(partner)}, ${msgIndex})" style="color: var(--danger);" title="Retry">
+                    <button class="action-icon-btn" data-action="download" data-partner="${escapeHtml(partner)}" data-idx="${msgIndex}" style="color: var(--danger);" title="Retry">
                         👁️
                     </button>`;
             } else {
                 fileAction.innerHTML = `
-                    <button class="action-icon-btn" onclick="downloadAndDecryptFile(${jsArg(partner)}, ${msgIndex})" style="color: var(--accent-hover);" title="Retry">
+                    <button class="action-icon-btn" data-action="download" data-partner="${escapeHtml(partner)}" data-idx="${msgIndex}" style="color: var(--accent-hover);" title="Retry">
                         📥
                     </button>`;
             }
@@ -1155,10 +1155,25 @@ if (editModal) {
     });
 }
 
-// Global exposure for onclick handlers in HTML template
-window.downloadAndDecryptFile = downloadAndDecryptFile;
-window.openViewOnceMessage = openViewOnceMessage;
-window.openMessageActions = openMessageActions;
+// Mesaj balonlarındaki düğmeler: satır içi onclick yerine olay devri (CSP'de
+// 'unsafe-inline' yok). Veriler data-* özniteliklerinden okunur, kod olarak çalışmaz.
+document.addEventListener("click", (e) => {
+    const el = e.target.closest("[data-action]");
+    if (!el) return;
+    const idx = Number.parseInt(el.dataset.idx, 10);
+    if (!Number.isInteger(idx)) return;
+    switch (el.dataset.action) {
+        case "download":
+            downloadAndDecryptFile(el.dataset.partner || "", idx);
+            break;
+        case "view-once":
+            openViewOnceMessage(el, el.dataset.partner || "", idx);
+            break;
+        case "msg-actions":
+            openMessageActions(idx);
+            break;
+    }
+});
 
 // Listeners to custom events from ws.js or db.js
 window.addEventListener('chats-updated', () => renderInbox());
